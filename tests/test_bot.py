@@ -373,3 +373,17 @@ def test_address_notice_combines_confirmed_hours_on_one_day():
     source.preset.time_zone = labels
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
         "28.11.2026\n04:11–07:30\n13:00–16:30\n22:00–24:00")
+
+
+def test_evening_address_notice_keeps_earlier_schedule_and_closes_day_at_24():
+    now = datetime(2026, 11, 28, 22, 51, tzinfo=KYIV)
+    record = {"status": "active", "start": "28.11.2026 22:21", "end": "29.11.2026 00:00"}
+    labels = {"1": "00:00-13:09", "2": "13:09-16:30", "3": "16:30-22:00", "4": "22-24"}
+    slots = {"1": "yes", "2": "no", "3": "yes", "4": "no"}
+    source = fake_source({now.date(): {GROUP: slots}})
+    source.preset.time_zone = labels
+    assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
+        "28.11.2026\n13:09–16:30\n22:21–24:00")
+    assert address_notice_with_schedule(record, now, None, [], False) == "28.11.2026\n22:21–24:00"
+    record["end"] = "29.11.2026 00:15"
+    assert address_notice_with_schedule(record, now, None, [], False) == "28.11.2026\n22:21–29.11.2026 00:15"
