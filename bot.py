@@ -24,11 +24,20 @@ LOG = logging.getLogger("outage-bot")
 COMPACT_DAILY_SCHEDULE = True
 
 
+def schedule_date(day):
+    weekday = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд")[day.weekday()]
+    return f"{weekday} {day:%d.%m}"
+
+
+def interval_line(start, end):
+    return f"• {clock(start)}–{clock(end)}"
+
+
 def compact_forecast_day(day, spans, group=None, observed_at=None):
-    header = day.strftime("%d.%m.%Y")
+    header = schedule_date(day)
     if group is not None:
         header += " · Черга " + html.escape(queue_label(group))
-    times = [f"{clock(a)}–{clock(b)}" for a, b in upcoming_spans(day, spans, observed_at)]
+    times = [interval_line(a, b) for a, b in upcoming_spans(day, spans, observed_at)]
     empty = "До кінця доби відключень не передбачено" if spans and not times else "Відключень не передбачено"
     return "\n".join([header, *(times or [empty])])
 
@@ -42,8 +51,11 @@ def cached_board_spans(cache, group, day):
         spans = []
         mode = "off"
         for line in block.splitlines():
+            if line == "Відключення:":
+                mode = "off"
             if line == "Можливі відключення:":
                 mode = "maybe"
+            line = line.removeprefix("• ")
             if re.fullmatch(r"\d{2}:\d{2}–\d{2}:\d{2}", line):
                 spans.append([*time_range(line), mode])
         return spans
@@ -51,22 +63,20 @@ def cached_board_spans(cache, group, day):
 
 
 def compact_daily_message(day, spans, *, group=None, conditional=False):
-    date_line = day.strftime("%d.%m.%Y")
+    date_line = schedule_date(day)
     if group is not None:
         date_line += " · Черга " + html.escape(queue_label(group))
     lines = [date_line]
     if not spans:
         lines.append("Відключення за графіком скасовано")
         return "\n".join(lines)
-    for mode, label in (("off", "Відключення"), ("maybe", "Можливі відключення")):
-        if conditional and mode == "off":
-            continue
-        times = [f"{clock(a)}–{clock(b)}" for a, b, status in spans
-                 if conditional or status == mode]
-        if times:
-            if mode == "maybe" or group is not None:
-                lines.append(label + ":")
-            lines.extend(times)
+    previous_mode = None
+    for a, b, status in sorted(spans):
+        mode = "maybe" if conditional else status
+        if mode != previous_mode and (mode == "maybe" or group is not None or previous_mode is not None):
+            lines.append("Можливі відключення:" if mode == "maybe" else "Відключення:")
+        lines.append(interval_line(a, b))
+        previous_mode = mode
     return "\n".join(lines)
 
 
@@ -116,10 +126,10 @@ def resident_plan(state, source, group, window, now, conditional):
     record = {"group": group, "days": days}
     blocks = []
     for key, spans in days.items():
-        lines = [datetime.fromisoformat(key).strftime("%d.%m.%Y")]
+        lines = [schedule_date(datetime.fromisoformat(key))]
         for a, b, mode in spans:
             prefix = "Можливе відключення " if mode == "maybe" else ""
-            lines.append(f"{prefix}{clock(a)}–{clock(b)}")
+            lines.append(f"• {prefix}{clock(a)}–{clock(b)}")
         blocks.append("\n".join(lines if spans else lines + ["Відключень за графіком немає"]))
     return record, "\n\n".join(blocks), changed
 
@@ -167,10 +177,21 @@ def address_already_announced(value, old, state, groups, now, conditional):
 def compact_address_message(value, now):
     from alerts import parse_provider_date
     if value["status"] == "expired":
-        return (now.strftime("%d.%m.%Y") + "\nОновлено час завершення:\n"
+        return (schedule_date(now) + "\nОновлено час завершення:\n"
                 + html.escape(value["end"]))
     start, end = address_window(value)
     day = start or parse_provider_date(value.get("start")) or end or now
+
+    if start and end and start < end:
+        blocks = []
+        cursor = start
+        while cursor < end:
+            midnight = datetime.combine(cursor.date() + timedelta(days=1), datetime.min.time(), KYIV)
+            stop = min(end, midnight)
+            finish = 1440 if stop == midnight else stop.hour * 60 + stop.minute
+            blocks.append(schedule_date(cursor) + "\n" + interval_line(cursor.hour * 60 + cursor.minute, finish))
+            cursor = stop
+        return "\n\n".join(blocks)
 
     def display(raw, instant):
         if instant:
@@ -189,7 +210,7 @@ def compact_address_message(value, now):
         detail = "З " + beginning + ", час завершення невідомий"
     else:
         detail = "Час не вказано"
-    return day.strftime("%d.%m.%Y") + "\n" + detail
+    return schedule_date(day) + "\n" + detail
 
 
 def address_notice_with_schedule(value, now, source, groups, conditional):

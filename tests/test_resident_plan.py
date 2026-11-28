@@ -28,7 +28,7 @@ class ResidentPlanTest(unittest.TestCase):
         window = self.at(6, 17), self.at(10, 12)
         current, text, changed = self.plan(old, ranges, window)
         self.assertTrue(changed)
-        self.assertEqual(text, "26.11.2026\n06:17–10:12\n16:00–20:00")
+        self.assertEqual(text, "Чт 26.11\n• 06:17–10:12\n• 16:00–20:00")
         self.assertEqual(self.plan(current, ranges, window), (current, text, False))
 
     def test_past_start_or_finished_interval_is_silent(self):
@@ -42,7 +42,7 @@ class ResidentPlanTest(unittest.TestCase):
         self.assertTrue(changed)
         new, text, changed = self.plan(active, ["06-09"])
         self.assertTrue(changed)
-        self.assertEqual(text, "26.11.2026\n06:00–09:00")
+        self.assertEqual(text, "Чт 26.11\n• 06:00–09:00")
         self.assertEqual(self.plan(new, None), (new, text, False))
 
     def test_missing_is_distinct_from_confirmed_empty(self):

@@ -79,7 +79,7 @@ def test_invalid_table_keeps_cache_and_rollover_removes_yesterday():
     cache = {}
     def render(day):
         return build_board(cache,source,["q"],day,False,None,True,parse_verified,compact_daily_message)
-    assert render(now) == "23.11.2026\n00:00–12:00"
+    assert render(now) == "Пн 23.11\n• 00:00–12:00"
     source.fact.days[stamp]["q"] = {"1":"yes"}
     assert "00:00–12:00\nОстанні збережені дані" in render(now)
     assert "00:00–12:00" not in render(now.replace(day=24))
@@ -98,12 +98,12 @@ def test_combined_week_respects_facts_stale_forecast_and_sunday_boundary():
         return build_board(cache, source, ["q"], now, False, None, True,
                            parse_verified, compact_daily_message, include_week=week)
     text = render(source)
-    assert text.count("25.11.2026") == 1
-    assert "25.11.2026\n12:00–24:00" in text
-    assert "\n\n26.11.2026\n00:00–12:00\n\n27.11.2026" in text
+    assert text.count("Ср 25.11") == 1
+    assert "Ср 25.11\n• 12:00–24:00" in text
+    assert "\n\nЧт 26.11\n• 00:00–12:00\n\nПт 27.11" in text
     assert "Тижневий" not in text
-    assert "30.11.2026" not in text
-    assert "01.12.2026" not in text
+    assert "Пн 30.11" not in text
+    assert "Вт 01.12" not in text
     assert "останні збережені дані" in render(None)
     assert "Тижневий" not in render(source, False)
 
@@ -123,7 +123,7 @@ def test_combined_board_omits_empty_weekend_and_address_footer():
     def render():
         return build_board(cache, source, ["q"], now, False, address, True,
                            parse_verified, compact_daily_message, include_week=True)
-    expected = "27.11.2026\n10:00–16:30\n19:00–22:30"
+    expected = "Пт 27.11\n• 10:00–16:30\n• 19:00–22:30"
     assert render() == expected
     address.end_date = "27.11.2026 23:45"
     assert render() == expected
