@@ -179,6 +179,8 @@ def compact_address_message(value, now):
 
     beginning = display(value.get("start"), start)
     finish = display(value.get("end"), end)
+    if start and end and end == datetime.combine(start.date() + timedelta(days=1), datetime.min.time(), KYIV):
+        finish = "24:00"
     if beginning and finish:
         detail = beginning + "–" + finish
     elif finish:
@@ -202,6 +204,14 @@ def address_notice_with_schedule(value, now, source, groups, conditional):
             continue
         for group in groups:
             spans = parse_verified(rows.get(group), source.preset.time_zone)
+            if len(groups) == 1 and spans:
+                before = [slot for slot in spans if midnight + timedelta(minutes=slot[1]) <= start]
+                if before:
+                    prefix = compact_daily_message(day, before, conditional=conditional)
+                    _, _, detail = message.partition("\n")
+                    if conditional or any(mode == "maybe" for _, _, mode in before):
+                        prefix += "\nВідключення:"
+                    message = prefix + "\n" + detail
             later = [(a, b, mode) for a, b, mode in spans or ()
                      if midnight + timedelta(minutes=a) >= end
                      and midnight + timedelta(minutes=b) > now]
