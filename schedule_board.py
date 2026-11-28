@@ -113,12 +113,17 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
                 else:
                     header = format_day(day, [], group=label).splitlines()[0]
                     saved[group] = header + "\nВідключень за графіком немає"
-                sections.append(saved[group])
+                sections.append((day, saved[group]))
             elif group in saved:
-                sections.append(saved[group] + "\nОстанні збережені дані. Оновлення не підтверджено.")
+                block = saved[group]
+                if block.startswith(day.strftime("%d.%m.%Y")):
+                    from bot import schedule_date
+                    block = schedule_date(day) + block[len(day.strftime("%d.%m.%Y")):]
+                    block = re.sub(r"^(?=\d{2}:\d{2}–\d{2}:\d{2}$)", "• ", block, flags=re.M)
+                sections.append((day, block + "\nОстанні збережені дані. Оновлення не підтверджено."))
             elif not include_week and (day == dates[0] or slots is not None):
                 header = format_day(day, [], group=label).splitlines()[0]
-                sections.append(header + "\nПідтверджений графік недоступний")
+                sections.append((day, header + "\nПідтверджений графік недоступний"))
     if include_week:
         from bot import compact_forecast_day, upcoming_spans, verified_week
 
@@ -145,9 +150,11 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
                 block = compact_forecast_day(day, spans, label)
                 if week is None:
                     block += "\n(останні збережені дані)"
-                sections.append(block)
+                sections.append((day, block))
+    sections = [block for _, block in sorted(sections, key=lambda entry: entry[0])]
     if not sections:
-        sections.append(now.strftime("%d.%m.%Y") + "\nПідтверджений графік недоступний")
+        from bot import schedule_date
+        sections.append(schedule_date(now) + "\nПідтверджений графік недоступний")
     if address and not include_week:
         from alerts import exact_provider_time
         start = exact_provider_time(address.start_date)

@@ -721,9 +721,9 @@ def test_compact_daily_new_cancel_resumed_and_unchanged(tmp_path, monkeypatch):
     asyncio.run(bot.once())
     asyncio.run(bot.once())
     assert sent == [
-        "19.11.2026\n20:00–24:00",
-        "19.11.2026\nВідключень за графіком немає",
-        "19.11.2026\n20:00–24:00",
+        "Чт 19.11\n• 20:00–24:00",
+        "Чт 19.11\nВідключень за графіком немає",
+        "Чт 19.11\n• 20:00–24:00",
     ]
 
 
@@ -731,9 +731,9 @@ def test_compact_daily_preserves_uncertainty_and_queue():
     day = datetime(2026, 11, 23).date()
     spans = [(60,120,"off"), (180,240,"maybe")]
     text = bot.compact_daily_message(day, spans, group="GPV3.1")
-    assert text == "23.11.2026 · Черга 3.1\nВідключення:\n01:00–02:00\nМожливі відключення:\n03:00–04:00"
+    assert text == "Пн 23.11 · Черга 3.1\nВідключення:\n• 01:00–02:00\nМожливі відключення:\n• 03:00–04:00"
     assert bot.compact_daily_message(day, spans, conditional=True) == (
-        "23.11.2026\nМожливі відключення:\n01:00–02:00\n03:00–04:00")
+        "Пн 23.11\nМожливі відключення:\n• 01:00–02:00\n• 03:00–04:00")
 
 
 @pytest.mark.parametrize("kind", ["week", "week_cancel"])
@@ -824,13 +824,13 @@ def test_address_and_schedule_share_only_equivalent_visible_intervals(tmp_path, 
     asyncio.run(bot.once())
     assert len(sent) == 1
     start = "20:00" if schedule_first else "20:15"
-    assert sent[0] == f"19.11.2026\n{start}–24:00"
+    assert sent[0] == f"Чт 19.11\n• {start}–24:00"
     entry.start_date = "19.11.2026 20:22"
     asyncio.run(bot.once())
     assert len(sent) == 1
     entry.end_date = "19.11.2026 23:30"
     asyncio.run(bot.once())
-    assert sent[-1] == "19.11.2026\n20:22–23:30"
+    assert sent[-1] == "Чт 19.11\n• 20:22–23:30"
     assert len(sent) == 2
 
 
@@ -845,7 +845,7 @@ def test_status_changes_without_slot_changes_update_delivered_message(tmp_path, 
         asyncio.run(bot.once())
         asyncio.run(bot.once())
     assert [msg.splitlines()[1] for msg in sent] == [
-        "20:00–24:00", "Можливе відключення 20:00–24:00", "20:00–24:00"]
+        "• 20:00–24:00", "• Можливе відключення 20:00–24:00", "• 20:00–24:00"]
 
 
 def test_retired_queue_in_checkpoint_cannot_block_new_assignment():
@@ -883,7 +883,7 @@ def test_schedule_cancellation_keeps_confirmed_address_outage_visible(tmp_path, 
     asyncio.run(bot.once())
     current["source"]["3"] = "yes"
     asyncio.run(bot.once())
-    assert sent == ["19.11.2026\n20:10–23:30"]
+    assert sent == ["Чт 19.11\n• 20:10–23:30"]
 
 
 
@@ -922,7 +922,7 @@ def test_later_address_correction_preserves_evening_outage(tmp_path, monkeypatch
     asyncio.run(bot.once())
     slots["2"] = "no"
     asyncio.run(bot.once())
-    assert sent == ["24.11.2026\n12:05–15:30\n22:00–24:00"]
+    assert sent == ["Вт 24.11\n• 12:05–15:30\n• 22:00–24:00"]
     count = len(sent)
     entry.end_date = "24.11.2026 18:30"
     asyncio.run(bot.once())

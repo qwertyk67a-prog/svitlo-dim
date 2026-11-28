@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bot import (
     address_notice_with_schedule, cancellation_message, collect_notifications, day_message, duration,
-    fingerprint, intervals, minutes_text, parse_verified, state_digest,
+    compact_daily_message, cached_board_spans, fingerprint, intervals, minutes_text, parse_verified, state_digest,
     newly_current_schedule_outage,
     state_status, time_range, weekly_cancellation_message, weekly_message,
 )
@@ -24,7 +24,7 @@ def test_address_notice_shows_date_and_interval_only():
     now = datetime(2026, 11, 27, 19, 51, tzinfo=KYIV)
     record = {"status": "active", "start": "27.11.2026 19:30", "end": "27.11.2026 23:27"}
     message = address_notice_with_schedule(record, now, None, [], False)
-    assert message == "27.11.2026\n19:30–23:27"
+    assert message == "Пт 27.11\n• 19:30–23:27"
 
 
 def full(**updates):
@@ -372,7 +372,7 @@ def test_address_notice_combines_confirmed_hours_on_one_day():
     source = fake_source({now.date(): {GROUP: slots}})
     source.preset.time_zone = labels
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "28.11.2026\n04:11–07:30\n13:00–16:30\n22:00–24:00")
+        "Сб 28.11\n• 04:11–07:30\n• 13:00–16:30\n• 22:00–24:00")
 
 
 def test_evening_address_notice_keeps_earlier_schedule_and_closes_day_at_24():
@@ -383,7 +383,19 @@ def test_evening_address_notice_keeps_earlier_schedule_and_closes_day_at_24():
     source = fake_source({now.date(): {GROUP: slots}})
     source.preset.time_zone = labels
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "28.11.2026\n13:09–16:30\n22:21–24:00")
-    assert address_notice_with_schedule(record, now, None, [], False) == "28.11.2026\n22:21–24:00"
+        "Сб 28.11\n• 13:09–16:30\n• 22:21–24:00")
+    assert address_notice_with_schedule(record, now, None, [], False) == "Сб 28.11\n• 22:21–24:00"
     record["end"] = "29.11.2026 00:15"
-    assert address_notice_with_schedule(record, now, None, [], False) == "28.11.2026\n22:21–29.11.2026 00:15"
+    assert address_notice_with_schedule(record, now, None, [], False) == "Сб 28.11\n• 22:21–24:00\n\nНд 29.11\n• 00:00–00:15"
+
+
+def test_compact_schedule_keeps_every_interval_and_reads_legacy_history():
+    day = date(2026, 11, 16)
+    spans = [(60 * i, 60 * i + 30, "off") for i in range(5)]
+    for count in (1, 2, 4, 5):
+        message = compact_daily_message(day, reversed(spans[:count]))
+        assert message.splitlines() == ["Пн 16.11"] + [
+            f"• {i:02}:00–{i:02}:30" for i in range(count)]
+        for block in (message, message.replace("• ", "")):
+            cache = {"groups": ["q"], "records": {day.isoformat(): {"q": block}}}
+            assert cached_board_spans(cache, "q", day) == [list(slot) for slot in spans[:count]]
