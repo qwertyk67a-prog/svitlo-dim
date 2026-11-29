@@ -389,6 +389,15 @@ def test_evening_address_notice_keeps_earlier_schedule_and_closes_day_at_24():
     assert address_notice_with_schedule(record, now, None, [], False) == "Сб 28.11\n• 22:21–24:00\n\nНд 29.11\n• 00:00–00:15"
 
 
+def test_overnight_address_notice_adds_today_schedule_after_address_window():
+    now = datetime(2026, 11, 29, 0, 51, tzinfo=KYIV)
+    record = {"status": "active", "start": "28.11.2026 22:21", "end": "29.11.2026 04:00"}
+    source = fake_source({now.date(): {GROUP: {"1": "no", "2": "yes", "3": "no"}}})
+    source.preset.time_zone = {"1": "00:00-01:30", "2": "01:30-11:00", "3": "11:00-24:00"}
+    assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
+        "Сб 28.11\n• 22:21–24:00\n\nНд 29.11\n• 00:00–04:00\n• 11:00–24:00")
+
+
 def test_compact_schedule_keeps_every_interval_and_reads_legacy_history():
     day = date(2026, 11, 16)
     spans = [(60 * i, 60 * i + 30, "off") for i in range(5)]
