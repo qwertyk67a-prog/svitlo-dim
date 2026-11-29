@@ -23,6 +23,7 @@ LOG = logging.getLogger("outage-bot")
 
 
 COMPACT_DAILY_SCHEDULE = True
+GROUP_REMINDER_LEAD = timedelta(minutes=15, seconds=30)
 
 
 def schedule_date(day):
@@ -1372,7 +1373,7 @@ async def _once():
                 if shared_daily and all(window) and window[0] < planned < window[1]:
                     continue
                 if timed:
-                    target = int((planned - timedelta(minutes=15)).timestamp())
+                    target = int((planned - GROUP_REMINDER_LEAD).timestamp())
                     if source_problems or (confirm_at and target != confirm_at):
                         continue
                     if not confirm_at and time.time() < target:
@@ -1604,7 +1605,7 @@ async def _once():
 def wait_for_reminder(target, job_start):
     # The job has eight minutes. Reserve 90 seconds for source reads, delivery and state.
     now = time.time()
-    if max(target, now) > job_start + 480 - 90 or now >= target + 60:
+    if max(target, now) > job_start + 480 - 90 or now >= target + (GROUP_REMINDER_LEAD - timedelta(minutes=14)).total_seconds():
         LOG.info("Deferred reminder skipped: outside run budget or delivery window")
         return False
     # Reload history and recheck the operator shortly before the send boundary.

@@ -1078,14 +1078,14 @@ def test_combined_sends_both_full_days_once(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("revision,offset,expected", [
-    ("same", -8, 15), ("same", 0, 15), ("same", 30, 14),
-    ("same", 60, None), ("cancel", -8, None), ("move", -8, None),
+    ("same", -8, 15), ("same", 0, 15), ("same", 30, 15), ("same", 31, 14),
+    ("same", 89, 14), ("same", 90, None), ("cancel", -8, None), ("move", -8, None),
     ("incomplete", -8, None), ("emergency", -8, None),
 ])
 def test_prepared_reminder_rechecks_live_state(tmp_path, monkeypatch, revision, offset, expected):
     import schedule_board
     path, current, _ = _late_test_setup(tmp_path, monkeypatch, {"1":"yes", "2":"yes", "3":"no"})
-    target = datetime(2026, 11, 19, 19, 45, tzinfo=KYIV)
+    target = datetime(2026, 11, 19, 19, 44, 30, tzinfo=KYIV)
     clock = [target - timedelta(minutes=3, seconds=40)]
 
     class Clock(datetime):
@@ -1149,7 +1149,7 @@ def test_wait_respects_job_budget_and_expiry(monkeypatch):
     assert bot.wait_for_reminder(1200, 950)
     assert waits == [188]
     assert not bot.wait_for_reminder(1200, 800)
-    assert not bot.wait_for_reminder(940, 950)
+    assert not bot.wait_for_reminder(910, 950)
     assert waits == [188]
 
 
