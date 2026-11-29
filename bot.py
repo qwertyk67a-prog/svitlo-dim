@@ -10,6 +10,7 @@ import re
 import sys
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -749,7 +750,52 @@ def state_write(path, data):
     temp.replace(path)
 
 
-def telegram_send(token, chat, text, deadline=None):
+def sound_for_change(origin, key, previous, current, now):
+    """Compare only the part of the changed plan still relevant today in Kyiv."""
+    today = now.date().isoformat()
+    old = previous if isinstance(previous, dict) else {}
+    if origin == "start_correction":
+        return False
+    if origin == "reminder":
+        return key.split(":")[1] == today
+    if origin == "official" and not any(current.get(field) or old.get(field) for field in ("start", "end")):
+        return True
+    if origin == "official" or (origin == "address" and key == "address:last_outage"):
+        tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+
+        def remaining_window(record):
+            if record.get("status") != "active":
+                return None
+            if origin == "official":
+                start, end = (datetime.fromisoformat(record[k]) if record.get(k) else None
+                              for k in ("start", "end"))
+            else:
+                start, end = address_window(record)
+            if start is None and end is None:
+                return None
+            left, right = max(start or now, now), min(end or tomorrow, tomorrow)
+            return (left, right) if left < right else None
+
+        return remaining_window(old) != remaining_window(current)
+    if origin not in ("schedule", "resident_plan"):
+        return True
+    multi_day = origin == "resident_plan" or key.startswith("week:")
+    if not multi_day and key.partition(":")[0] != today:
+        return False
+
+    def remaining(record):
+        if multi_day:
+            spans = record.get("days", {}).get(today, [])
+        else:
+            spans = record.get("spans", [])
+        normalized = [(a, b, mode[0] if mode and not record.get("conditional") else "maybe")
+                      for a, b, *mode in spans]
+        return upcoming_signature(now.date(), normalized, now)
+
+    return remaining(old) != remaining(current)
+
+
+def telegram_send(token, chat, text, deadline=None, *, sound_allowed=None):
     """Respect Telegram 429 RetryAfter; never send after reminder deadline.
 
     Telegram sendMessage has no idempotency key. A network timeout after
@@ -757,14 +803,15 @@ def telegram_send(token, chat, text, deadline=None):
     """
     from schedule_board import quiet
     for attempt in range(3):
-        if deadline is not None and datetime.now(KYIV) >= deadline:
+        instant = datetime.now(KYIV)
+        if deadline is not None and instant >= deadline:
             raise RuntimeError("Термін нагадування минув; застаріле повідомлення не надсилається")
         try:
             response = requests.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 data={"chat_id": chat, "text": text, "parse_mode": "HTML",
                       "disable_web_page_preview": "true",
-                      "disable_notification": str(quiet(datetime.now(KYIV))).lower()},
+                      "disable_notification": str(quiet(instant) or (sound_allowed is not None and not sound_allowed(instant))).lower()},
                 timeout=20,
             )
         except requests.RequestException:
@@ -1393,7 +1440,10 @@ async def _once():
             if dry_run:
                 LOG.info("DRY-RUN: сформовано сповіщення %s; Telegram не викликано", _anonymize_state(key))
             else:
-                telegram_send(token, chat, message, deadline=deadline)
+                def sound_allowed(instant):
+                    return sound_for_change(origin, key, state.get(key), value, instant)
+
+                telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed)
         except Exception as exc:
             if origin == "official":
                 official_failed = True
@@ -1445,9 +1495,9 @@ async def _once():
                 LOG.info("Telegram migration confirmed")
                 params["chat_id"] = chat
                 return api(token, method, **params)
-        def send_board(target, text):
+        def send_board(target, text, *, silent=False):
             result = call("sendMessage", chat_id=target, text=text, parse_mode="HTML",
-                          disable_notification=quiet(datetime.now(KYIV)))
+                          disable_notification=silent or quiet(datetime.now(KYIV)))
             return result["message_id"]
 
         owner = token.partition(":")[0]
@@ -1493,8 +1543,10 @@ async def _once():
                     await notify_subscriptions(homes, state, call, send_board, persist,
                                                config["address"], house_groups if house is not None else None,
                                                source, now, uncertain_gpv, week=weekly_mode)
+                elif action is update_pin:
+                    update_pin(state, pin_text, chat, call, partial(send_board, silent=True), persist)
                 else:
-                    action(state, pin_text if action is update_pin else board, chat, call, send_board, persist)
+                    answer_commands(state, board, chat, call, send_board, persist)
                 if action is update_pin:
                     pin_result = "ok"
             except RuntimeError as exc:
