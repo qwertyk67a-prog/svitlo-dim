@@ -32,6 +32,11 @@ def parse_reminder_minutes(raw: str | None) -> tuple[int, ...]:
     return tuple(sorted(set(values), reverse=True))
 
 
+def reminder_text(outage_start: datetime, now: datetime) -> str:
+    remaining = max(1, int((outage_start - now).total_seconds() // 60))
+    return f"⏰ до відключення ≈ {remaining} хв."
+
+
 def due_reminders(source, group: str, now: datetime, choices: tuple[int, ...],
                   state: dict, parse_verified) -> list[tuple[str, str, datetime]]:
     """Best-effort notices up to six minutes after their nominal due time.
@@ -66,8 +71,7 @@ def due_reminders(source, group: str, now: datetime, choices: tuple[int, ...],
                        f"{start_minutes}:{lead}")
                 if key in state:
                     continue
-                remaining = max(1, int((outage_start - now).total_seconds() // 60))
-                text = f"⏰ до відключення ≈ {remaining} хв."
+                text = reminder_text(outage_start, now)
                 emitted.append((key, text, deadline))
     return sorted(emitted, key=lambda x: x[2])
 

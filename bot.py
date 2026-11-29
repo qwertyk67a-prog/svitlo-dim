@@ -795,17 +795,20 @@ def sound_for_change(origin, key, previous, current, now):
     return remaining(old) != remaining(current)
 
 
-def telegram_send(token, chat, text, deadline=None, *, sound_allowed=None):
+def telegram_send(token, chat, text, deadline=None, *, sound_allowed=None, reminder_start=None):
     """Respect Telegram 429 RetryAfter; never send after reminder deadline.
 
     Telegram sendMessage has no idempotency key. A network timeout after
     delivery can cause a duplicate on retry; we do not claim exactly once.
     """
+    from house_reliability import reminder_text
     from schedule_board import quiet
     for attempt in range(3):
         instant = datetime.now(KYIV)
         if deadline is not None and instant >= deadline:
             raise RuntimeError("Термін нагадування минув; застаріле повідомлення не надсилається")
+        if reminder_start is not None:
+            text = reminder_text(reminder_start, instant)
         try:
             response = requests.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
@@ -821,7 +824,11 @@ def telegram_send(token, chat, text, deadline=None, *, sound_allowed=None):
         except ValueError:
             raise RuntimeError(f"Некоректна відповідь Telegram HTTP {response.status_code}") from None
         if response.status_code == 200 and body.get("ok") is True:
-            return body.get("result", {}).get("message_id")
+            result = body.get("result", {})
+            if reminder_start is not None and isinstance(result.get("date"), int):
+                LOG.info("Telegram reminder accepted: %d seconds before outage",
+                         int(reminder_start.timestamp()) - result["date"])
+            return result.get("message_id")
         migrated = (body.get("parameters") or {}).get("migrate_to_chat_id")
         if response.status_code == 400 and isinstance(migrated, int) and migrated < 0 and str(migrated) != str(chat):
             chat = migrated
@@ -966,6 +973,11 @@ async def _once():
     problems = []
     source_problems = []
     sent = 0
+    # Production enables this only for the single 20-minute preparation window.
+    timed = leads == (20,) and os.getenv("TIMED_GROUP_REMINDER") == "true" and not dry_run
+    confirm_at = int(os.getenv("CONFIRM_REMINDER_AT") or 0)
+    next_target = None
+    reminder_starts = {}
 
     # Queue assignments come only from the official address response.
     house = None
@@ -1354,12 +1366,19 @@ async def _once():
                 continue
             for key, message, deadline in due_reminders(
                     source, group, datetime.now(KYIV), leads, state, parse_verified):
-                if shared_daily and all(window):
-                    day_key, _, suffix = key.removeprefix("reminder:").partition(":")
-                    minute = suffix.rsplit(":", 2)[1]
-                    planned = datetime.fromisoformat(day_key).replace(tzinfo=KYIV) + timedelta(minutes=int(minute))
-                    if window[0] < planned < window[1]:
+                day_key, _, suffix = key.removeprefix("reminder:").partition(":")
+                start_minute = int(suffix.rsplit(":", 2)[1])
+                planned = datetime.fromisoformat(day_key).replace(tzinfo=KYIV) + timedelta(minutes=start_minute)
+                if shared_daily and all(window) and window[0] < planned < window[1]:
+                    continue
+                if timed:
+                    target = int((planned - timedelta(minutes=15)).timestamp())
+                    if source_problems or (confirm_at and target != confirm_at):
                         continue
+                    if not confirm_at and time.time() < target:
+                        next_target = target if next_target is None else min(next_target, target)
+                        continue
+                reminder_starts[key] = planned
                 enqueue(5, key, {"sent": True}, message, "reminder", deadline)
 
     if combined_home and address_ok and source and source.preset:
@@ -1443,7 +1462,13 @@ async def _once():
                 def sound_allowed(instant):
                     return sound_for_change(origin, key, state.get(key), value, instant)
 
-                telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed)
+                if key in reminder_starts:
+                    if timed and confirm_at:
+                        await asyncio.sleep(max(0, confirm_at - time.time()))
+                    telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed,
+                                  reminder_start=reminder_starts[key])
+                else:
+                    telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed)
         except Exception as exc:
             if origin == "official":
                 official_failed = True
@@ -1571,9 +1596,31 @@ async def _once():
             "Неповна перевірка офіційних джерел: " + ", ".join(source_problems)
         )
 
+    if next_target is not None:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
+            print(f"reminder_at={next_target}", file=report)
+
+
+def wait_for_reminder(target, job_start):
+    # The job has eight minutes. Reserve 90 seconds for source reads, delivery and state.
+    now = time.time()
+    if max(target, now) > job_start + 480 - 90 or now >= target + 60:
+        LOG.info("Deferred reminder skipped: outside run budget or delivery window")
+        return False
+    # Reload history and recheck the operator shortly before the send boundary.
+    time.sleep(max(0, target - now - 12))
+    return True
+
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if "--wait-for-reminder" in sys.argv:
+        if wait_for_reminder(int(os.environ["CONFIRM_REMINDER_AT"]), int(os.environ["CHECK_JOB_STARTED"])):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
+                print("ready=true", file=report)
+            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+                print(f"CONFIRM_REMINDER_AT={int(os.environ['CONFIRM_REMINDER_AT'])}", file=environment)
+        return
     single = "--once" in sys.argv
     delay = max(60, int(os.getenv("POLL_INTERVAL_SECONDS", "300")))
     while True:
