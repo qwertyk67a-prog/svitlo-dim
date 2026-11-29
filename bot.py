@@ -216,9 +216,9 @@ def compact_address_message(value, now):
 def address_notice_with_schedule(value, now, source, groups, conditional):
     message = compact_address_message(value, now)
     start, end = address_window(value)
-    if not (start and end and start.date() == now.date() and source and source.fact and groups):
+    if not (start and end and start.date() <= now.date() <= end.date() and source and source.fact and groups):
         return message
-    day = start.date()
+    day = now.date()
     midnight = datetime.combine(day, datetime.min.time(), KYIV)
     for stamp, rows in source.fact.days.items():
         if datetime.fromtimestamp(int(stamp), KYIV).date() != day:
@@ -1158,7 +1158,7 @@ async def _once():
                     source, group, today, state, weekly_mode == "separate"):
                 if kind in ("week", "week_cancel") and weekly_mode != "separate":
                     continue
-                if (shared_daily or weekly_mode == "combined") and kind in ("day", "day_cancel"):
+                if shared_daily and kind in ("day", "day_cancel"):
                     continue
                 if kind == "week":
                     payload = (state.get("board:weekly_activation"), payload)
@@ -1264,7 +1264,7 @@ async def _once():
                     continue
                 if COMPACT_DAILY_SCHEDULE and kind in ("day", "day_cancel"):
                     visible = new_visible if next_state["status"] == "outages" else []
-                    if (kind == "day" and not uncertain_gpv and len(groups) == 1
+                    if (weekly_mode != "combined" and kind == "day" and not uncertain_gpv and len(groups) == 1
                             and previous_status not in ("outages", "cancelled")
                             and len(visible) == 1 and visible[0][2] == "off"):
                         start, end, _mode = visible[0]
@@ -1275,7 +1275,8 @@ async def _once():
                             persist()
                             continue
                     message = compact_daily_message(
-                        day, visible, group=group if len(groups) > 1 else None,
+                        day, spans if weekly_mode == "combined" and visible else visible,
+                        group=group if len(groups) > 1 else None,
                         conditional=uncertain_gpv,
                     )
                     if not visible and house is not None:
@@ -1337,7 +1338,7 @@ async def _once():
                                and addr_end == midnight + timedelta(minutes=active[1]))
                     if not covered:
                         message = "Уточнено час початку за графіком.\n" + compact_daily_message(
-                            today, [active], conditional=uncertain_gpv)
+                            today, spans, conditional=uncertain_gpv)
             if state.get(baseline_key) != record:
                 enqueue(2, baseline_key, record, message, "start_correction")
 

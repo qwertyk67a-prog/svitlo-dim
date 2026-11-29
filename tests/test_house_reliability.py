@@ -1020,7 +1020,8 @@ def test_combined_active_start_revisions_update_pin_and_notify_once(tmp_path, mo
         asyncio.run(bot.once())
 
     run()
-    assert not sent
+    assert sent == [pins[-1]]
+    sent.clear()
     assert "20:00–24:00" in pins[-1]
     # Simulate an installed checkpoint that only has the rendered board.
     state = bot.state_read(path)
@@ -1051,3 +1052,25 @@ def test_combined_active_start_revisions_update_pin_and_notify_once(tmp_path, mo
     current["source"]["1"] = "no"
     run()
     assert len(sent) == 2
+
+
+def test_combined_sends_both_full_days_once(tmp_path, monkeypatch):
+    slots = {"1": "no", "2": "yes", "3": "no"}
+    _, _, sent = _late_test_setup(tmp_path, monkeypatch, slots)
+    monkeypatch.setenv("WEEKLY_SCHEDULE_MODE", "combined")
+    monkeypatch.setattr(bot, "COMPACT_DAILY_SCHEDULE", True)
+
+    async def load(*_groups):
+        source, groups = _late_schedule(slots)
+        stamp, rows = next(iter(source.fact.days.items()))
+        tomorrow = datetime.fromtimestamp(int(stamp), KYIV) + timedelta(days=1)
+        source.fact.days[str(int(tomorrow.timestamp()))] = rows
+        return source, groups
+
+    monkeypatch.setattr(bot, "get_schedule", load)
+    asyncio.run(bot.once())
+    asyncio.run(bot.once())
+    assert sent == [
+        "Чт 19.11\n• 00:00–12:00\n• 20:00–24:00",
+        "Пт 20.11\n• 00:00–12:00\n• 20:00–24:00",
+    ]
