@@ -60,7 +60,7 @@ def test_successful_notification_persisted_when_next_one_fails(tmp_path,monkeypa
     async def load(*_groups):return fake_schedule()
     monkeypatch.setattr(bot,"get_schedule",load)
     calls=[]
-    def send(_token,_chat,text,deadline=None):
+    def send(_token,_chat,text,deadline=None, **kwargs):
         calls.append(text)
         if len(calls)==2:
             raise RuntimeError("Network fails after first successful delivery")
@@ -82,7 +82,7 @@ def test_unchanged_data_is_silent_across_restarts(tmp_path,monkeypatch):
     monkeypatch.setattr(bot,"get_schedule",load)
     calls=[]
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _token,_chat,text,deadline=None:calls.append(text))
+                        lambda _token,_chat,text,deadline=None, **kwargs:calls.append(text))
     asyncio.run(bot.once())
     assert len(calls)==1
     asyncio.run(bot.once())
@@ -135,7 +135,7 @@ def test_added_queue_produces_notice_and_both_schedules(tmp_path, monkeypatch):
     calls=[]
     monkeypatch.setattr(
         bot, "telegram_send",
-        lambda _t, _c, text, deadline=None: calls.append(text),
+        lambda _t, _c, text, deadline=None, **kwargs: calls.append(text),
     )
 
     asyncio.run(bot.once())
@@ -168,7 +168,7 @@ def test_removed_queue_keeps_remaining_schedule_and_one_notice(tmp_path, monkeyp
     calls=[]
     monkeypatch.setattr(
         bot, "telegram_send",
-        lambda _t,_c,text,deadline=None: calls.append(text)
+        lambda _t,_c,text,deadline=None, **kwargs: calls.append(text)
     )
     asyncio.run(bot.once())
     assert len(calls) == 2
@@ -186,7 +186,7 @@ def test_missing_address_data_never_sends_false_queue_change(tmp_path, monkeypat
     calls=[]
     monkeypatch.setattr(
         bot,"telegram_send",
-        lambda _t,_c,text,deadline=None: calls.append(text)
+        lambda _t,_c,text,deadline=None, **kwargs: calls.append(text)
     )
     async def should_not_run(*args):
         raise AssertionError("No queue schedule should be sent without confirmation")
@@ -208,7 +208,7 @@ def test_failed_queue_notice_retries_but_schedules_continue(tmp_path,monkeypatch
         return fake_schedule(group="GPV5.1",days=1)
     monkeypatch.setattr(bot,"get_schedule",load)
 
-    def send(_t,_c,text,deadline=None):
+    def send(_t,_c,text,deadline=None, **kwargs):
         calls.append(text)
         if "Змінилися коди графіка" in text:
             raise RuntimeError("Telegram unavailable for queue-change notice")
@@ -219,7 +219,7 @@ def test_failed_queue_notice_retries_but_schedules_continue(tmp_path,monkeypatch
     assert bot.state_read(state_file)["house:groups"] == ["GPV3.1"]
     # The schedule was delivered once; the one-time queue notice is retried.
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _t,_c,text,deadline=None: calls.append(text))
+                        lambda _t,_c,text,deadline=None, **kwargs: calls.append(text))
     asyncio.run(bot.once())
     assert sum("Змінилися коди графіка" in x for x in calls) == 2
     assert sum("Графік відключень" in x for x in calls) == 1
@@ -240,7 +240,7 @@ def test_migrating_old_queue_hold_does_not_pause_anymore(tmp_path,monkeypatch):
     monkeypatch.setattr(bot,"get_schedule",load)
     calls=[]
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _t,_c,text,deadline=None:calls.append(text))
+                        lambda _t,_c,text,deadline=None, **kwargs:calls.append(text))
     asyncio.run(bot.once())
     assert "house:queue_hold" not in json.loads(state_file.read_text())
     assert not any("5.1" in m and "Додано" in m for m in calls)
@@ -278,7 +278,7 @@ def _late_test_setup(tmp_path,monkeypatch,initial):
     monkeypatch.setattr(bot,"get_schedule",load)
     sent=[]
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _t,_c,body,deadline=None:sent.append(body))
+                        lambda _t,_c,body,deadline=None, **kwargs:sent.append(body))
     return path,current,sent
 
 
@@ -376,7 +376,7 @@ def test_address_api_failure_uses_last_verified_queues(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "get_schedule", schedules)
     messages = []
     monkeypatch.setattr(bot, "telegram_send",
-                        lambda _t, _c, msg, deadline=None: messages.append(msg))
+                        lambda _t, _c, msg, deadline=None, **kwargs: messages.append(msg))
     with pytest.raises(RuntimeError, match="address_lookup"):
         asyncio.run(bot.once())
     assert checked == [("GPV3.1",)]
@@ -457,7 +457,7 @@ def test_active_emergency_marks_daily_schedule_as_conditional(tmp_path,monkeypat
     monkeypatch.setattr(bot,"get_schedule",load)
     messages=[]
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _t,_c,txt,deadline=None: messages.append(txt))
+                        lambda _t,_c,txt,deadline=None, **kwargs: messages.append(txt))
     asyncio.run(bot.once())
     assert len(messages)==1
     assert "погодинний графік може не діяти" in messages[0]
@@ -477,7 +477,7 @@ def test_official_feed_error_marks_action_failed_after_schedule_delivery(
     monkeypatch.setattr(bot,"get_schedule",load)
     messages=[]
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _t,_c,txt,deadline=None: messages.append(txt))
+                        lambda _t,_c,txt,deadline=None, **kwargs: messages.append(txt))
     with pytest.raises(RuntimeError,match="official_feed"):
         asyncio.run(bot.once())
     assert messages  # Valid daily GPV was not blocked by official feed outage.
@@ -503,7 +503,7 @@ def test_regional_warning_survives_address_failure_without_repeating(tmp_path, m
     monkeypatch.setattr(bot, "get_schedule", should_not_fetch)
     messages=[]
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _t,_c,txt,deadline=None: messages.append(txt))
+                        lambda _t,_c,txt,deadline=None, **kwargs: messages.append(txt))
     with pytest.raises(RuntimeError, match="address_lookup"):
         asyncio.run(bot.once())
     assert len(messages) == 1 and "екстрені відключення" in messages[0]
@@ -532,7 +532,7 @@ def test_multi_queue_schedule_disclaims_apartment_uncertainty(tmp_path,monkeypat
     monkeypatch.setattr(bot,"get_schedule",load)
     sent=[]
     monkeypatch.setattr(bot,"telegram_send",
-                        lambda _t,_c,text,deadline=None:sent.append(text))
+                        lambda _t,_c,text,deadline=None, **kwargs:sent.append(text))
     asyncio.run(bot.once())
     schedules=[x for x in sent if "Графік відключень" in x]
     assert len(schedules)==2
@@ -634,7 +634,7 @@ def test_unresolved_official_event_is_visible_failure_but_others_deliver(
     monkeypatch.setattr(bot, "get_schedule", load)
     sent = []
     monkeypatch.setattr(bot, "telegram_send",
-                        lambda _token, _chat, message, deadline=None:
+                        lambda _token, _chat, message, deadline=None, **kwargs:
                         sent.append(message))
     with pytest.raises(RuntimeError, match="ambiguous_official_incident"):
         asyncio.run(bot.once())
@@ -656,7 +656,7 @@ def test_invalid_date_preserves_delivery_of_valid_day(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "get_schedule", schedules)
     sent = []
     monkeypatch.setattr(bot, "telegram_send",
-                        lambda _t, _c, msg, deadline=None: sent.append(msg))
+                        lambda _t, _c, msg, deadline=None, **kwargs: sent.append(msg))
     with pytest.raises(RuntimeError, match="invalid_daily_timestamp"):
         asyncio.run(bot.once())
     assert len(sent) == 1
@@ -703,7 +703,7 @@ def test_queue_cache_after_failed_queue_change(tmp_path, monkeypatch):
     monkeypatch.setattr(alerts, "fetch_address_status", unavailable)
     sent = []
     monkeypatch.setattr(bot, "telegram_send",
-                        lambda _t, _c, msg, deadline=None: sent.append(msg))
+                        lambda _t, _c, msg, deadline=None, **kwargs: sent.append(msg))
     with pytest.raises(RuntimeError, match="address_lookup"):
         asyncio.run(bot.once())
     assert checked == [("GPV3.1",), ("GPV3.1",)]
@@ -783,7 +783,7 @@ def test_two_installations_route_only_to_their_own_chat(tmp_path, monkeypatch):
         monkeypatch.setattr(alerts, "fetch_address_status", home)
         monkeypatch.setattr(bot, "get_schedule", schedule)
         monkeypatch.setattr(bot, "telegram_send",
-                            lambda token, chat, msg, deadline=None: deliveries.append((token, chat)))
+                            lambda token, chat, msg, deadline=None, **kwargs: deliveries.append((token, chat)))
         asyncio.run(bot.once())
         asyncio.run(bot.once())
     assert deliveries == [("test-token-1","-100001"), ("test-token-2","-100002")]

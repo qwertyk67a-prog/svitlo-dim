@@ -207,7 +207,7 @@ def update_pin(state, text, chat, call, send, persist):
         persist()
     if not pin.get("pinned"):
         try:
-            call("pinChatMessage", chat_id=chat, message_id=pin["id"], disable_notification=quiet(datetime.now(KYIV)))
+            call("pinChatMessage", chat_id=chat, message_id=pin["id"], disable_notification=True)
         except APIError as exc:
             for detail in ("not enough rights", "chat_admin_required", "not an administrator", "upgraded to a supergroup", "message can't be pinned", "chat not found", "message to pin not found"):
                 if detail in exc.description:

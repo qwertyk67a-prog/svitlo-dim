@@ -22,7 +22,7 @@ def test_kyiv_silent_boundaries(monkeypatch):
     schedule_board.city_sunset.cache_clear()
 
 
-def test_pin_uses_quiet_flag():
+def test_pin_is_silent_during_day_and_night():
     for silent in (True, False):
         with patch("schedule_board.quiet", return_value=silent):
             calls = []
@@ -31,7 +31,7 @@ def test_pin_uses_quiet_flag():
                 return {}
             update_pin({}, "text", "chat", call, lambda *_: 7, lambda: None)
             assert calls[-1] == ("pinChatMessage", dict(chat_id="chat", message_id=7,
-                                                        disable_notification=silent))
+                                                        disable_notification=True))
 
 
 def test_board_only_edits_its_own_card_after_migration():
