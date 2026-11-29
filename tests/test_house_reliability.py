@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 import bot
 from conftest import TEST_CONFIG
+from bot import telegram_send as telegram_send_for_test
 
 KYIV=ZoneInfo("Europe/Kyiv")
 
@@ -1074,3 +1075,103 @@ def test_combined_sends_both_full_days_once(tmp_path, monkeypatch):
         "Чт 19.11\n• 00:00–12:00\n• 20:00–24:00",
         "Пт 20.11\n• 00:00–12:00\n• 20:00–24:00",
     ]
+
+
+@pytest.mark.parametrize("revision,offset,expected", [
+    ("same", -8, 15), ("same", 0, 15), ("same", 30, 14),
+    ("same", 60, None), ("cancel", -8, None), ("move", -8, None),
+    ("incomplete", -8, None), ("emergency", -8, None),
+])
+def test_prepared_reminder_rechecks_live_state(tmp_path, monkeypatch, revision, offset, expected):
+    import schedule_board
+    path, current, _ = _late_test_setup(tmp_path, monkeypatch, {"1":"yes", "2":"yes", "3":"no"})
+    target = datetime(2026, 11, 19, 19, 45, tzinfo=KYIV)
+    clock = [target - timedelta(minutes=3, seconds=40)]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz or KYIV)
+
+    async def advance(seconds):
+        clock[0] += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(bot, "datetime", Clock)
+    monkeypatch.setattr(bot.time, "time", lambda: clock[0].timestamp())
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    monkeypatch.setenv("TIMED_GROUP_REMINDER", "true")
+    monkeypatch.setenv("REMINDER_MINUTES", "20")
+    monkeypatch.setenv("TELEGRAM_SCHEDULE_BOARD", "true")
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    pins = []
+    monkeypatch.setattr(schedule_board, "update_pin", lambda *a: pins.append(clock[0]))
+    messages = []
+    def post(_url, data, timeout):
+        messages.append((clock[0], data["text"]))
+        return SimpleNamespace(status_code=200, json=lambda: {"ok":True, "result":{"message_id":7}})
+    monkeypatch.setattr(bot, "telegram_send", telegram_send_for_test)
+    monkeypatch.setattr(bot.requests, "post", post)
+    asyncio.run(bot.once())
+    assert pins and messages and path.exists()
+    assert all("⏰" not in body for _, body in messages)
+    assert f"reminder_at={int(target.timestamp())}" in output.read_text()
+    monkeypatch.setenv("CONFIRM_REMINDER_AT", str(int(target.timestamp())))
+    clock[0] = target + timedelta(seconds=offset)
+    if revision == "cancel":
+        current["source"]["3"] = "yes"
+    if revision == "move":
+        current["source"].update({"2":"no","3":"yes"})
+    if revision == "incomplete":
+        del current["source"]["3"]
+    if revision == "emergency":
+        state = bot.state_read(path)
+        state["official:status:emergency:test"] = {"status":"active"}
+        bot.state_write(path, state)
+    for _ in range(2):
+        if revision == "incomplete":
+            with pytest.raises(RuntimeError, match="invalid_daily_fact"):
+                asyncio.run(bot.once())
+        else:
+            asyncio.run(bot.once())
+    reminders = [(when, body) for when, body in messages if "⏰" in body]
+    if expected is None:
+        assert not reminders
+    else:
+        assert reminders == [(max(target, target + timedelta(seconds=offset)),
+                              f"⏰ до відключення ≈ {expected} хв.")]
+
+
+def test_wait_respects_job_budget_and_expiry(monkeypatch):
+    waits = []
+    monkeypatch.setattr(bot.time, "time", lambda: 1000)
+    monkeypatch.setattr(bot.time, "sleep", waits.append)
+    assert bot.wait_for_reminder(1200, 950)
+    assert waits == [188]
+    assert not bot.wait_for_reminder(1200, 800)
+    assert not bot.wait_for_reminder(940, 950)
+    assert waits == [188]
+
+
+def test_reminder_retry_recalculates_remaining_minutes(monkeypatch, caplog):
+    target = datetime(2026, 11, 19, 19, 45, tzinfo=KYIV)
+    clock = [target]
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+    monkeypatch.setattr(bot, "datetime", Clock)
+    monkeypatch.setattr(bot.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + timedelta(seconds=s)))
+    messages = []
+    def post(_url, data, timeout):
+        messages.append(data["text"])
+        if len(messages) == 1:
+            return SimpleNamespace(status_code=429, json=lambda: {"parameters":{"retry_after":2}})
+        return SimpleNamespace(status_code=200, json=lambda: {"ok":True, "result":{
+            "message_id":3, "date":int(clock[0].timestamp())}})
+    monkeypatch.setattr(bot.requests, "post", post)
+    with caplog.at_level("INFO"):
+        assert bot.telegram_send("test", "test", "prepared", deadline=target + timedelta(minutes=1),
+                                 reminder_start=target + timedelta(minutes=15)) == 3
+    assert messages == ["⏰ до відключення ≈ 15 хв.", "⏰ до відключення ≈ 14 хв."]
+    assert "898 seconds before outage" in caplog.text

@@ -19,6 +19,7 @@ jobs:
         env:
           CONFIGURED_BOT_ENABLED: ${{ secrets.BOT_ENABLED || vars.BOT_ENABLED }}
         run: |
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "::error::Production Telegram delivery is allowed only on main"
             exit 1
@@ -71,7 +72,8 @@ jobs:
       - name: Read configured source and notify Telegram
         if: steps.gate.outputs.active == 'true'
         id: notify
-        env:
+        env: &notify_env
+          TIMED_GROUP_REMINDER: "true"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WEEKLY_SCHEDULE_MODE: ${{ vars.WEEKLY_SCHEDULE_MODE || 'off' }}
@@ -94,10 +96,32 @@ jobs:
         if: always() && steps.gate.outputs.active == 'true' && steps.notify.outputs.pin_health == 'failed'
         run: echo "::warning::Telegram schedule pin could not be confirmed"
       - name: Save notification state to isolated branch
+        id: saved
         if: always() && steps.gate.outputs.active == 'true' && steps.load_state.outcome == 'success' && steps.notify.outcome != 'skipped'
-        env:
+        env: &state_env
           REPOSITORY_STATE_TOKEN: ${{ github.token }}
           REPOSITORY_STATE_BRANCH: bot-state
           POWER_CONFIG_JSON: ${{ secrets.POWER_CONFIG_JSON }}
           STATE_PATH: bot_state.json
+        run: python -m scripts.repo_state save
+      - name: Wait for the reminder after normal delivery and checkpoint
+        id: reminder_wait
+        if: steps.gate.outputs.active == 'true' && steps.notify.outputs.reminder_at != '' && steps.saved.outcome == 'success'
+        env:
+          CONFIRM_REMINDER_AT: ${{ steps.notify.outputs.reminder_at }}
+          CHECK_JOB_STARTED: ${{ steps.gate.outputs.started }}
+        run: python bot.py --wait-for-reminder
+      - name: Refresh reminder history
+        id: reminder_load
+        if: steps.gate.outputs.active == 'true' && steps.reminder_wait.outputs.ready == 'true'
+        env: *state_env
+        run: python -m scripts.repo_state load
+      - name: Recheck the operator and deliver the due reminder
+        id: reminder_confirm
+        if: steps.gate.outputs.active == 'true' && steps.reminder_load.outcome == 'success'
+        env: *notify_env
+        run: python bot.py --once
+      - name: Save rechecked notification state
+        if: always() && steps.gate.outputs.active == 'true' && steps.reminder_load.outcome == 'success' && steps.reminder_confirm.outcome != 'skipped'
+        env: *state_env
         run: python -m scripts.repo_state save
