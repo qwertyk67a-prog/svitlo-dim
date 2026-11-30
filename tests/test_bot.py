@@ -395,7 +395,7 @@ def test_overnight_address_notice_adds_today_schedule_after_address_window():
     source = fake_source({now.date(): {GROUP: {"1": "no", "2": "yes", "3": "no"}}})
     source.preset.time_zone = {"1": "00:00-01:30", "2": "01:30-11:00", "3": "11:00-24:00"}
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "Сб 28.11\n• 22:21–24:00\n\nНд 29.11\n• 00:00–04:00\n• 11:00–24:00")
+        "Сб 28.11\n• 22:21–24:00\nДобовий графік не підтверджено.\n\nНд 29.11\n• 00:00–04:00\n• 11:00–24:00")
 
 
 def test_compact_schedule_keeps_every_interval_and_reads_legacy_history():
@@ -408,3 +408,23 @@ def test_compact_schedule_keeps_every_interval_and_reads_legacy_history():
         for block in (message, message.replace("• ", "")):
             cache = {"groups": ["q"], "records": {day.isoformat(): {"q": block}}}
             assert cached_board_spans(cache, "q", day) == [list(slot) for slot in spans[:count]]
+
+
+def test_two_day_address_update_preserves_full_dates_and_uses_saved_day():
+    now = datetime(2026, 11, 29, 23, 41, tzinfo=KYIV)
+    day = now.date()
+    tomorrow = day + timedelta(days=1)
+    record = {"status": "active", "start": "29.11.2026 23:19", "end": "30.11.2026 01:30"}
+    labels = ["00:00-01:30", "01:30-07:00", "07:00-10:30", "10:30-16:00",
+              "16:00-20:30", "20:30-23:00", "23:00-24:00"]
+    def slots(*off):
+        return {str(i): "no" if i in off else "yes" for i in range(len(labels))}
+    source = fake_source({day: {GROUP: slots(0, 6)}, tomorrow: {GROUP: slots(0, 2, 4)}})
+    source.preset.time_zone = dict(zip(slots(), labels))
+    expected = ("Нд 29.11\n• 00:00–01:30\n• 23:19–24:00\n\n"
+                "Пн 30.11\n• 00:00–01:30\n• 07:00–10:30\n• 16:00–20:30")
+    assert address_notice_with_schedule(record, now, source, [GROUP], False) == expected
+    source.fact.days.pop(str(int(now.replace(hour=0, minute=0).timestamp()) + 86400))
+    state = {f"{tomorrow}:{GROUP}": {"spans": [[0, 90, "off"], [420, 630, "off"], [960, 1230, "off"]]}}
+    assert address_notice_with_schedule(record, now, source, [GROUP], False, state) == (
+        expected + "\nІнші інтервали — за останнім збереженим графіком.")

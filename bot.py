@@ -215,38 +215,40 @@ def compact_address_message(value, now):
     return schedule_date(day) + "\n" + detail
 
 
-def address_notice_with_schedule(value, now, source, groups, conditional):
-    message = compact_address_message(value, now)
+def address_notice_with_schedule(value, now, source, groups, conditional, state=None):
     start, end = address_window(value)
-    if not (start and end and start.date() <= now.date() <= end.date() and source and source.fact and groups):
-        return message
-    day = now.date()
-    midnight = datetime.combine(day, datetime.min.time(), KYIV)
-    for stamp, rows in source.fact.days.items():
-        if datetime.fromtimestamp(int(stamp), KYIV).date() != day:
-            continue
+    if not (start and end and start < end and groups):
+        return compact_address_message(value, now)
+    tables = {datetime.fromtimestamp(int(stamp), KYIV).date(): rows
+              for stamp, rows in (source.fact.days.items() if source and source.fact and source.preset else ())}
+    blocks = []
+    cursor = start
+    while cursor < end:
+        day = cursor.date()
+        midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), KYIV)
+        stop = min(end, midnight)
+        a = cursor.hour * 60 + cursor.minute
+        b = 1440 if stop == midnight else stop.hour * 60 + stop.minute
         for group in groups:
-            spans = parse_verified(rows.get(group), source.preset.time_zone)
-            if len(groups) == 1 and spans:
-                before = [slot for slot in spans if midnight + timedelta(minutes=slot[1]) <= start]
-                if before:
-                    prefix = compact_daily_message(day, before, conditional=conditional)
-                    _, _, detail = message.partition("\n")
-                    if conditional or any(mode == "maybe" for _, _, mode in before):
-                        prefix += "\nВідключення:"
-                    message = prefix + "\n" + detail
-            later = [(a, b, mode) for a, b, mode in spans or ()
-                     if midnight + timedelta(minutes=a) >= end
-                     and midnight + timedelta(minutes=b) > now]
-            if later:
-                section = compact_daily_message(day, later, group=group if len(groups) > 1 else None,
-                                                conditional=conditional)
-                header, _, body = section.partition("\n")
-                body = body.removeprefix("Відключення:\n")
-                if len(groups) > 1:
-                    body = header.partition(" · ")[2] + "\n" + body
-                message += "\n" + body
-    return message
+            rows = tables.get(day, {}).get(group)
+            spans = parse_verified(rows, source.preset.time_zone) if rows is not None else None
+            saved = (state or {}).get(f"{day.isoformat()}:{group}")
+            stale = spans is None and isinstance(saved, dict) and isinstance(saved.get("spans"), list)
+            tentative = conditional
+            if stale:
+                spans = saved["spans"]
+                tentative |= bool(saved.get("conditional"))
+            slots = [(x, y, "maybe" if tentative else mode) for x, y, mode in spans or ()
+                     if y <= a or x >= b]
+            slots.append((a, b, "off"))
+            block = compact_daily_message(day, slots, group=group if len(groups) > 1 else None)
+            if stale:
+                block += "\nІнші інтервали — за останнім збереженим графіком."
+            elif spans is None:
+                block += "\nДобовий графік не підтверджено."
+            blocks.append(block)
+        cursor = stop
+    return "\n\n".join(blocks)
 
 
 def time_range(label):
@@ -1148,6 +1150,7 @@ async def _once():
                                                  and start and start == old_start and end and start <= now < end):
                         value["corrected_start"] = True
                     address_record = value
+                    window = address_window(value)
                 if shared_daily and key == "address:last_outage":
                     window = address_window(value)
                     if all(window) or value.get("status") == "expired":
@@ -1370,7 +1373,7 @@ async def _once():
                 day_key, _, suffix = key.removeprefix("reminder:").partition(":")
                 start_minute = int(suffix.rsplit(":", 2)[1])
                 planned = datetime.fromisoformat(day_key).replace(tzinfo=KYIV) + timedelta(minutes=start_minute)
-                if shared_daily and all(window) and window[0] < planned < window[1]:
+                if (shared_daily or combined_home) and all(window) and window[0] < planned < window[1]:
                     continue
                 if timed:
                     target = int((planned - GROUP_REMINDER_LEAD).timestamp())
@@ -1441,7 +1444,7 @@ async def _once():
             if not address_start_changed and address_already_announced(value, old, state, house_groups, now, uncertain_gpv):
                 message = None
             else:
-                message = address_notice_with_schedule(value, now, source, house_groups, uncertain_gpv)
+                message = address_notice_with_schedule(value, now, source, house_groups, uncertain_gpv, state)
         if not message:
             state[key] = value
             persist()
