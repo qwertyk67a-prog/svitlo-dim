@@ -126,9 +126,9 @@ def test_combined_board_omits_empty_weekend_and_address_footer():
         return build_board(cache, source, ["q"], now, False, address, True,
                            parse_verified, compact_daily_message, include_week=True)
     expected = "Пт 27.11 (10 год)\n• 10:00–16:30\n• 19:00–22:30"
-    assert render() == expected
+    assert render() == expected + "\n• 19:30–23:27 (окреме повідомлення)"
     address.end_date = "27.11.2026 23:45"
-    assert render() == expected
+    assert render() == expected + "\n• 19:30–23:45 (окреме повідомлення)"
 
 
 @pytest.mark.parametrize("number, intervals, header", [
@@ -152,3 +152,25 @@ def test_daily_total_in_notice_and_pin(number, intervals, header):
     assert compact_daily_message(now.date(), spans) == expected
     assert build_board({}, source, ["q"], now, False, None, True,
                        parse_verified, compact_daily_message) == expected
+
+@pytest.mark.parametrize("start,end,extra", [
+    ("11:50", "16:09", True), ("16:19", "18:30", True),
+    ("16:00", "22:30", False), ("16:19", "22:30", True),
+    ("16:00", "18:30", True),
+])
+def test_daily_notice_and_board_keep_plan_separate(start, end, extra):
+    from bot import address_notice_with_schedule
+    now = datetime(2026, 11, 30, 16, 41, tzinfo=KYIV)
+    labels = {"1": "00:00–01:30", "2": "07:00–10:30", "3": "16:00–22:30"}
+    source = SimpleNamespace(fact=SimpleNamespace(days={
+        str(int(now.timestamp())): {"q": dict.fromkeys(labels, "no")}}),
+        preset=SimpleNamespace(time_zone=labels, groups={}, is_active=False))
+    address = SimpleNamespace(start_date="30.11.2026 " + start, end_date="30.11.2026 " + end)
+    record = {"start": address.start_date, "end": address.end_date, "status": "active"}
+    expected = "Пн 30.11 (11 год 30 хв)\n• 00:00–01:30\n• 07:00–10:30\n• 16:00–22:30"
+    if extra:
+        expected += f"\n• {start}–{end} (окреме повідомлення)"
+    observed = now.replace(hour=12, minute=41) if start == "11:50" else now
+    assert address_notice_with_schedule(record, observed, source, ["q"], False) == expected
+    assert build_board({}, source, ["q"], observed, False, address, True,
+                       parse_verified, compact_daily_message, include_week=True) == expected
