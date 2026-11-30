@@ -28,7 +28,7 @@ class ResidentPlanTest(unittest.TestCase):
         window = self.at(6, 17), self.at(10, 12)
         current, text, changed = self.plan(old, ranges, window)
         self.assertTrue(changed)
-        self.assertEqual(text, "Чт 26.11 (7 год 55 хв)\n• 06:17–10:12\n• 16:00–20:00")
+        self.assertEqual(text, "Чт 26.11 (7 год 30 хв)\n• 05:30–09:00\n• 16:00–20:00\n• 06:17–10:12 (окреме повідомлення)")
         self.assertEqual(self.plan(current, ranges, window), (current, text, False))
 
     def test_past_start_or_finished_interval_is_silent(self):

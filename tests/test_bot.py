@@ -24,7 +24,7 @@ def test_address_notice_shows_date_and_interval_only():
     now = datetime(2026, 11, 27, 19, 51, tzinfo=KYIV)
     record = {"status": "active", "start": "27.11.2026 19:30", "end": "27.11.2026 23:27"}
     message = address_notice_with_schedule(record, now, None, [], False)
-    assert message == "Пт 27.11 (3 год 57 хв)\n• 19:30–23:27"
+    assert message == "Пт 27.11\n• 19:30–23:27 (окреме повідомлення)\nДобовий графік не підтверджено."
 
 
 def full(**updates):
@@ -372,7 +372,7 @@ def test_address_notice_combines_confirmed_hours_on_one_day():
     source = fake_source({now.date(): {GROUP: slots}})
     source.preset.time_zone = labels
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "Сб 28.11 (8 год 49 хв)\n• 04:11–07:30\n• 13:00–16:30\n• 22:00–24:00")
+        "Сб 28.11 (9 год)\n• 04:00–07:30\n• 13:00–16:30\n• 22:00–24:00\n• 04:11–07:30 (окреме повідомлення)")
 
 
 def test_evening_address_notice_keeps_earlier_schedule_and_closes_day_at_24():
@@ -383,10 +383,10 @@ def test_evening_address_notice_keeps_earlier_schedule_and_closes_day_at_24():
     source = fake_source({now.date(): {GROUP: slots}})
     source.preset.time_zone = labels
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "Сб 28.11 (5 год)\n• 13:09–16:30\n• 22:21–24:00")
-    assert address_notice_with_schedule(record, now, None, [], False) == "Сб 28.11 (1 год 39 хв)\n• 22:21–24:00"
+        "Сб 28.11 (5 год 21 хв)\n• 13:09–16:30\n• 22:00–24:00\n• 22:21–24:00 (окреме повідомлення)")
+    assert address_notice_with_schedule(record, now, None, [], False) == "Сб 28.11\n• 22:21–24:00 (окреме повідомлення)\nДобовий графік не підтверджено."
     record["end"] = "29.11.2026 00:15"
-    assert address_notice_with_schedule(record, now, None, [], False) == "Сб 28.11 (1 год 39 хв)\n• 22:21–24:00\n\nНд 29.11 (0 год 15 хв)\n• 00:00–00:15"
+    assert address_notice_with_schedule(record, now, None, [], False) == "Сб 28.11\n• 22:21–24:00 (окреме повідомлення)\nДобовий графік не підтверджено.\n\nНд 29.11\n• 00:00–00:15 (окреме повідомлення)\nДобовий графік не підтверджено."
 
 
 def test_overnight_address_notice_adds_today_schedule_after_address_window():
@@ -395,7 +395,7 @@ def test_overnight_address_notice_adds_today_schedule_after_address_window():
     source = fake_source({now.date(): {GROUP: {"1": "no", "2": "yes", "3": "no"}}})
     source.preset.time_zone = {"1": "00:00-01:30", "2": "01:30-11:00", "3": "11:00-24:00"}
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "Сб 28.11 (1 год 39 хв)\n• 22:21–24:00\nДобовий графік не підтверджено.\n\nНд 29.11 (17 год)\n• 00:00–04:00\n• 11:00–24:00")
+        "Сб 28.11\n• 22:21–24:00 (окреме повідомлення)\nДобовий графік не підтверджено.\n\nНд 29.11 (14 год 30 хв)\n• 00:00–01:30\n• 11:00–24:00\n• 00:00–04:00 (окреме повідомлення)")
 
 
 def test_compact_schedule_keeps_every_interval_and_reads_legacy_history():
@@ -422,7 +422,7 @@ def test_two_day_address_update_preserves_full_dates_and_uses_saved_day():
         return {str(i): "no" if i in off else "yes" for i in range(len(labels))}
     source = fake_source({day: {GROUP: slots(0, 6)}, tomorrow: {GROUP: slots(0, 2, 4)}})
     source.preset.time_zone = dict(zip(slots(), labels))
-    expected = ("Нд 29.11 (2 год 11 хв)\n• 00:00–01:30\n• 23:19–24:00\n\n"
+    expected = ("Нд 29.11 (2 год 30 хв)\n• 00:00–01:30\n• 23:00–24:00\n• 23:19–24:00 (окреме повідомлення)\n\n"
                 "Пн 30.11 (9 год 30 хв)\n• 00:00–01:30\n• 07:00–10:30\n• 16:00–20:30")
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == expected
     source.fact.days.pop(str(int(now.replace(hour=0, minute=0).timestamp()) + 86400))

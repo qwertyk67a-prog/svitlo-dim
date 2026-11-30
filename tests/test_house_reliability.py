@@ -798,7 +798,7 @@ def test_address_update_with_only_a_past_start_change(hour, minute, old_start, n
     published = {"2026-11-23:Q": {"status": "outages", "spans": [(old_start, end, "off")]}}
     report = {"status": "active", "start": new_start + " 23.11.2026",
               "end": bot.clock(end) + " 23.11.2026"}
-    assert bot.address_already_announced(report, None, published, ["Q"], now, False)
+    assert not bot.address_already_announced(report, None, published, ["Q"], now, False)
     assert not bot.address_already_announced(report, None, {}, ["Q"], now, False)
     assert not bot.address_already_announced(report, None, published, ["Q", "Q2"], now, False)
     assert not bot.address_already_announced(report, None, published, ["Q"], now, True)
@@ -823,17 +823,16 @@ def test_address_and_schedule_share_only_equivalent_visible_intervals(tmp_path, 
     asyncio.run(bot.once())
     current["source"]["3"] = "no"
     asyncio.run(bot.once())
-    assert len(sent) == 1
-    start = "20:00" if schedule_first else "20:15"
-    total = "4 год" if schedule_first else "3 год 45 хв"
-    assert sent[0] == f"Чт 19.11 ({total})\n• {start}–24:00"
+    assert len(sent) == 2
+    plan = "Чт 19.11 (4 год)\n• 20:00–24:00"
+    assert sent[-1] == plan + "\n• 20:15–24:00 (окреме повідомлення)"
     entry.start_date = "19.11.2026 20:22"
     asyncio.run(bot.once())
-    assert len(sent) == 1
+    assert sent[-1] == plan + "\n• 20:22–24:00 (окреме повідомлення)"
     entry.end_date = "19.11.2026 23:30"
     asyncio.run(bot.once())
-    assert sent[-1] == "Чт 19.11 (3 год 8 хв)\n• 20:22–23:30"
-    assert len(sent) == 2
+    assert sent[-1] == plan + "\n• 20:22–23:30 (окреме повідомлення)"
+    assert len(sent) == 4
 
 
 def test_status_changes_without_slot_changes_update_delivered_message(tmp_path, monkeypatch):
@@ -885,7 +884,8 @@ def test_schedule_cancellation_keeps_confirmed_address_outage_visible(tmp_path, 
     asyncio.run(bot.once())
     current["source"]["3"] = "yes"
     asyncio.run(bot.once())
-    assert sent == ["Чт 19.11 (3 год 20 хв)\n• 20:10–23:30"]
+    assert sent == ["Чт 19.11 (4 год)\n• 20:00–24:00\n• 20:10–23:30 (окреме повідомлення)",
+                    "Чт 19.11 (0 год)\nВідключень за графіком немає\n• 20:10–23:30 (окреме повідомлення)"]
 
 
 
@@ -924,7 +924,8 @@ def test_later_address_correction_preserves_evening_outage(tmp_path, monkeypatch
     asyncio.run(bot.once())
     slots["2"] = "no"
     asyncio.run(bot.once())
-    assert sent == ["Вт 24.11 (5 год 25 хв)\n• 12:05–15:30\n• 22:00–24:00"]
+    assert sent == ["Вт 24.11 (2 год)\n• 22:00–24:00\n• 12:05–15:30 (окреме повідомлення)",
+                    "Вт 24.11 (9 год)\n• 11:30–18:30\n• 22:00–24:00\n• 12:05–15:30 (окреме повідомлення)"]
     count = len(sent)
     entry.end_date = "24.11.2026 18:30"
     asyncio.run(bot.once())
@@ -1039,7 +1040,7 @@ def test_combined_active_start_revisions_update_pin_and_notify_once(tmp_path, mo
     run()
     assert len(sent) == 1
     assert expected in pins[-1] and expected in sent[-1]
-    assert "20:00–24:00" not in pins[-1]
+    assert ("20:00–24:00" in pins[-1]) == address_revision
     if address_revision:
         entry.start_date = "19.11.2026 20:22"
         current["source"]["2"] = "no"

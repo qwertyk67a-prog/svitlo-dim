@@ -88,6 +88,23 @@ def compact_daily_message(day, spans, *, group=None, conditional=False):
     return "\n".join(lines)
 
 
+def extra_address_line(day, window, block):
+    start, end = window
+    midnight = datetime.combine(day, datetime.min.time(), KYIV)
+    if not start or not end:
+        return ""
+    begin = max(start, midnight)
+    finish = min(end, midnight + timedelta(days=1))
+    if finish <= begin:
+        return ""
+    a = begin.hour * 60 + begin.minute
+    b = 1440 if finish.date() != day else finish.hour * 60 + finish.minute
+    line = interval_line(a, b)
+    if any(row.replace("Можливе відключення ", "") == line for row in block.splitlines()):
+        return ""
+    return line + " (окреме повідомлення)"
+
+
 def resident_plan(state, source, group, window, now, conditional):
     """Use the last published spans as the baseline for both Telegram views."""
     old = state.get("board:daily", {})
@@ -107,35 +124,36 @@ def resident_plan(state, source, group, window, now, conditional):
                          for a, b, mode in legacy["spans"]]
         rows = tables.get(day, {}).get(group)
         spans = parse_verified(rows, source.preset.time_zone) if rows is not None else None
-        midnight = datetime.combine(day, datetime.min.time(), KYIV)
-        tomorrow = midnight + timedelta(days=1)
-        address_applies = start and end and end > now and start < end and start < tomorrow and end > midnight
         if spans is None:
-            if saved is None and not address_applies:
+            if saved is None:
+                if end and end > now and extra_address_line(day, window, ""):
+                    days[key] = None
                 continue
-            if not address_applies:
-                days[key] = saved
-                continue
-            spans = list(saved or [])
+            spans = saved
         elif conditional:
             spans = [(a, b, "maybe") for a, b, mode in spans]
-        if address_applies:
-            a = max(0, int((start - midnight).total_seconds() // 60))
-            b = min(1440, int((end - midnight).total_seconds() // 60))
-            spans = sorted([slot for slot in spans if slot[1] <= a or slot[0] >= b]
-                           + [(a, b, "off")])
         old_sig = upcoming_signature(day, [tuple(slot) for slot in saved or ()], now)
         new_sig = upcoming_signature(day, [tuple(slot) for slot in spans], now)
         days[key] = [list(slot) for slot in spans]
         changed |= old_sig != new_sig
     record = {"group": group, "days": days}
     blocks = []
+    extras = {}
     for key, spans in days.items():
         lines = [schedule_date(datetime.fromisoformat(key), spans)]
-        for a, b, mode in spans:
+        for a, b, mode in spans or ():
             prefix = "Можливе відключення " if mode == "maybe" else ""
             lines.append(f"• {prefix}{clock(a)}–{clock(b)}")
-        blocks.append("\n".join(lines if spans else lines + ["Відключень за графіком немає"]))
+        if not spans:
+            lines.append("Добовий графік не підтверджено." if spans is None else "Відключень за графіком немає")
+        block = "\n".join(lines)
+        extra = extra_address_line(datetime.fromisoformat(key).date(), window, block) if end and end > now else ""
+        if extra:
+            extras[key] = extra
+            block += "\n" + extra
+        blocks.append(block)
+    record["address_lines"] = extras
+    changed |= any(old.get("address_lines", {}).get(key) != line for key, line in extras.items())
     return record, "\n\n".join(blocks), changed
 
 
@@ -146,36 +164,30 @@ def address_window(record):
     return exact_provider_time(record.get("start")), exact_provider_time(record.get("end"))
 
 
-def same_remaining_window(first, second, now):
-    start, end = first
-    other_start, other_end = second
-    return bool(start and other_start and end and end == other_end and end > now
-                and max(start, now) == max(other_start, now))
-
-
 def address_already_announced(value, old, state, groups, now, conditional):
     window = address_window(value)
     start, end = window
     old_start, old_end = address_window(old)
-    if same_remaining_window(window, (old_start, old_end), now):
+    if start and end and window == (old_start, old_end):
         return True
     if (start and old_start and not end and not old_end
             and value.get("end") == old.get("end") and max(start, now) == max(old_start, now)):
         return True
-    if not start or not end or end <= now or not groups or conditional:
+    if not start or not end or end <= now or start >= end or not groups:
         return False
-    if old_end and old_end > now and (old_start or old_end != end):
-        return False
-    day = max(start, now).date()
-    midnight = datetime.combine(day, datetime.min.time(), KYIV)
-    for group in groups:
-        published = state.get(f"{day.isoformat()}:{group}") or {}
-        if not isinstance(published, dict) or published.get("status") != "outages" or published.get("conditional"):
-            return False
-        if not any(mode == "off" and same_remaining_window(window, (
-            midnight + timedelta(minutes=a), midnight + timedelta(minutes=b)), now)
-                   for a, b, mode in published.get("spans", ())):
-            return False
+    day = start.date()
+    while day <= (end - timedelta(microseconds=1)).date():
+        midnight = datetime.combine(day, datetime.min.time(), KYIV)
+        a = max(start, midnight)
+        b = min(end, midnight + timedelta(days=1))
+        bounds = (a.hour * 60 + a.minute, 1440 if b.date() != day else b.hour * 60 + b.minute)
+        for group in groups:
+            published = state.get(f"{day.isoformat()}:{group}") or {}
+            if not isinstance(published, dict) or published.get("status") != "outages":
+                return False
+            if not any((x, y) == bounds for x, y, mode in published.get("spans", ())):
+                return False
+        day += timedelta(days=1)
     return True
 
 
@@ -221,7 +233,7 @@ def compact_address_message(value, now):
 
 def address_notice_with_schedule(value, now, source, groups, conditional, state=None):
     start, end = address_window(value)
-    if not (start and end and start < end and groups):
+    if not (start and end and start < end):
         return compact_address_message(value, now)
     tables = {datetime.fromtimestamp(int(stamp), KYIV).date(): rows
               for stamp, rows in (source.fact.days.items() if source and source.fact and source.preset else ())}
@@ -231,9 +243,7 @@ def address_notice_with_schedule(value, now, source, groups, conditional, state=
         day = cursor.date()
         midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), KYIV)
         stop = min(end, midnight)
-        a = cursor.hour * 60 + cursor.minute
-        b = 1440 if stop == midnight else stop.hour * 60 + stop.minute
-        for group in groups:
+        for group in groups or [None]:
             rows = tables.get(day, {}).get(group)
             spans = parse_verified(rows, source.preset.time_zone) if rows is not None else None
             saved = (state or {}).get(f"{day.isoformat()}:{group}")
@@ -242,10 +252,12 @@ def address_notice_with_schedule(value, now, source, groups, conditional, state=
             if stale:
                 spans = saved["spans"]
                 tentative |= bool(saved.get("conditional"))
-            slots = [(x, y, "maybe" if tentative else mode) for x, y, mode in spans or ()
-                     if y <= a or x >= b]
-            slots.append((a, b, "off"))
-            block = compact_daily_message(day, slots, group=group if len(groups) > 1 else None)
+            label = group if len(groups or ()) > 1 else None
+            block = (compact_daily_message(day, spans, group=label, conditional=tentative)
+                     if spans is not None else schedule_date(day))
+            extra = extra_address_line(day, (start, end), block)
+            if extra:
+                block += "\n" + extra
             if stale:
                 block += "\nІнші інтервали — за останнім збереженим графіком."
             elif spans is None:
@@ -795,8 +807,13 @@ def sound_for_change(origin, key, previous, current, now):
             spans = record.get("days", {}).get(today, [])
         else:
             spans = record.get("spans", [])
+        if origin == "resident_plan":
+            extra = record.get("address_lines", {}).get(today)
+            if extra:
+                start, end = time_range(extra.split()[1])
+                spans = [*(spans or []), (start, end, "address")]
         normalized = [(a, b, mode[0] if mode and not record.get("conditional") else "maybe")
-                      for a, b, *mode in spans]
+                      for a, b, *mode in spans or ()]
         return upcoming_signature(now.date(), normalized, now)
 
     return remaining(old) != remaining(current)
@@ -1337,7 +1354,7 @@ async def _once():
                         start, end, _mode = visible[0]
                         midnight = datetime.combine(day, datetime.min.time(), KYIV)
                         interval = (midnight + timedelta(minutes=start), midnight + timedelta(minutes=end))
-                        if same_remaining_window(interval, address_window(state.get("address:last_outage")), now):
+                        if interval == address_window(state.get("address:last_outage")):
                             state[key] = next_state
                             persist()
                             continue
@@ -1346,13 +1363,9 @@ async def _once():
                         group=group if len(groups) > 1 else None,
                         conditional=uncertain_gpv,
                     )
-                    if not visible and house is not None:
-                        from alerts import exact_provider_time
-                        start = exact_provider_time(house.start_date)
-                        end = exact_provider_time(house.end_date)
-                        if start and end and start <= now < end and day == today:
-                            end_format = "%H:%M" if end.date() == day else "%d.%m.%Y %H:%M"
-                            message += "\nЗа адресою вказано відключення до " + end.strftime(end_format)
+                    extra = extra_address_line(day, window, message) if window[1] and window[1] > now else ""
+                    if extra:
+                        message += "\n" + extra
                     enqueue(priority, key, next_state, message, "schedule")
                 elif message:
                     if house_groups is not None and len(house_groups) > 1:
@@ -1411,8 +1424,11 @@ async def _once():
                                and addr_start <= now < addr_end
                                and addr_end == midnight + timedelta(minutes=active[1]))
                     if not covered:
-                        message = "Уточнено час початку за графіком.\n" + compact_daily_message(
-                            today, spans, conditional=uncertain_gpv)
+                        message = compact_daily_message(today, spans, conditional=uncertain_gpv)
+                        extra = extra_address_line(today, window, message) if addr_end and addr_end > now else ""
+                        message = "Уточнено час початку за графіком.\n" + message
+                        if extra:
+                            message += "\n" + extra
             if state.get(baseline_key) != record:
                 enqueue(2, baseline_key, record, message, "start_correction")
 
@@ -1445,7 +1461,8 @@ async def _once():
             newer_schedule = bool(house_groups) and all(
                 f"{date_key}:{group}" in covered for group in house_groups)
             old = None if same_run or newer_schedule else state.get(key)
-            if not address_start_changed and address_already_announced(value, old, state, house_groups, now, uncertain_gpv):
+            same_day_sent = same_run and start and _end and start.date() == (_end - timedelta(microseconds=1)).date()
+            if same_day_sent or address_already_announced(value, old, state, house_groups, now, uncertain_gpv):
                 message = None
             else:
                 message = address_notice_with_schedule(value, now, source, house_groups, uncertain_gpv, state)
@@ -1541,8 +1558,7 @@ async def _once():
         cache = state.setdefault("board:cache", {})
         board = shared_text if shared_daily or shared_text else build_board(cache, source, house_groups, now, uncertain_gpv, house,
                             "address_lookup" not in source_problems, parse_verified, compact_daily_message,
-                            include_week=weekly_mode == "combined",
-                            corrected_address=bool(combined_home and address_record and address_record.get("corrected_start")))
+                            include_week=weekly_mode == "combined")
         mirror_enabled = os.getenv("UNOFFICIAL_FALLBACK_ENABLED") == "true"
         pin_text = board
         if ((config.get("official_reserve_url") or mirror_enabled)

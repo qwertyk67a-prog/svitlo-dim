@@ -71,7 +71,7 @@ def api(token, method, **params):
 
 
 def build_board(cache, source, groups, now, conditional, address, reliable, parse, format_day,
-                include_week=False, corrected_address=False):
+                include_week=False):
     groups = sorted(groups or [])
     if groups and groups != cache.get("groups"):
         cache.clear()
@@ -85,12 +85,12 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
     if source and source.fact:
         for stamp, rows in source.fact.days.items():
             daily[datetime.fromtimestamp(int(stamp), KYIV).date()] = rows
-    corrected_window = None
-    if (corrected_address or include_week and len(groups) == 1) and address:
+    window = None, None
+    if address and reliable:
         from alerts import exact_provider_time
         start, end = exact_provider_time(address.start_date), exact_provider_time(address.end_date)
-        if start and end and start <= now < end:
-            corrected_window = start, end
+        if start and end and start < end and now < end:
+            window = start, end
     sections = []
     for day in dates:
         date_key = day.isoformat()
@@ -100,14 +100,6 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
             spans = parse(slots, source.preset.time_zone) if source and slots is not None else None
             label = group if len(cache["groups"]) > 1 else None
             if spans is not None and reliable:
-                if corrected_window and day == now.date() and not conditional:
-                    start, end = corrected_window
-                    midnight = datetime.combine(day, datetime.min.time(), KYIV)
-                    if start.date() == day:
-                        spans = [(start.hour * 60 + start.minute, b, mode)
-                                 if mode == "off" and midnight + timedelta(minutes=a) <= now
-                                 and midnight + timedelta(minutes=b) == end else (a, b, mode)
-                                 for a, b, mode in spans]
                 if spans:
                     saved[group] = format_day(day, spans, group=label, conditional=conditional)
                 else:
@@ -129,6 +121,14 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
             elif not include_week and (day == dates[0] or slots is not None):
                 header = format_day(day, [], group=label).splitlines()[0].replace(" (0 год)", "", 1)
                 sections.append((day, header + "\nПідтверджений графік недоступний"))
+    from bot import extra_address_line, schedule_date
+    for day in dates:
+        if not any(section_day == day for section_day, _ in sections) and extra_address_line(day, window, ""):
+            sections.append((day, schedule_date(day) + "\nПідтверджений графік недоступний"))
+    for index, (day, block) in enumerate(sections):
+        line = extra_address_line(day, window, block)
+        if line:
+            sections[index] = day, block + "\n" + line
     if include_week:
         from bot import compact_forecast_day, upcoming_spans, verified_week
 
@@ -160,24 +160,6 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
     if not sections:
         from bot import schedule_date
         sections.append(schedule_date(now) + "\nПідтверджений графік недоступний")
-    if address and not include_week:
-        from alerts import exact_provider_time
-        start = exact_provider_time(address.start_date)
-        end = exact_provider_time(address.end_date)
-        if start and end and start <= now < end:
-            midnight = datetime.combine(now.date(), datetime.min.time(), KYIV)
-            equivalent = bool(groups and reliable and not conditional)
-            for group in groups:
-                rows = daily.get(now.date(), {}).get(group)
-                spans = parse(rows, source.preset.time_zone) if source and rows is not None else []
-                equivalent &= any(midnight + timedelta(minutes=a) <= now
-                                  and midnight + timedelta(minutes=b) == end and kind == "off"
-                                  for a, b, kind in spans or [])
-            if corrected_window and (not equivalent or start.date() != now.date()):
-                sections.append("За адресою вказано відключення: " + start.strftime("%d.%m.%Y %H:%M")
-                                + "–" + end.strftime("%d.%m.%Y %H:%M"))
-            elif not equivalent:
-                sections.append("За адресою вказано відключення до " + end.strftime("%d.%m.%Y %H:%M"))
     return "\n\n".join(sections)
 
 
