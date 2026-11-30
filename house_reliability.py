@@ -49,8 +49,9 @@ def due_reminders(source, group: str, now: datetime, choices: tuple[int, ...],
     labels = source.preset.time_zone
     today = now.astimezone(KYIV).date()
     emitted = []
-    for timestamp, groups in source.fact.days.items():
-        day = datetime.fromtimestamp(int(timestamp), KYIV).date()
+    tables = {datetime.fromtimestamp(int(stamp), KYIV).date(): rows
+              for stamp, rows in source.fact.days.items()}
+    for day, groups in tables.items():
         if day not in (today, today + timedelta(days=1)):
             continue
         spans = parse_verified(groups.get(group), labels)
@@ -59,6 +60,11 @@ def due_reminders(source, group: str, now: datetime, choices: tuple[int, ...],
         for start_minutes, _end_minutes, mode in spans:
             if mode != "off" or not 0 <= start_minutes < 1440:
                 continue
+            if start_minutes == 0:
+                previous = tables.get(day - timedelta(days=1), {}).get(group)
+                prior_spans = parse_verified(previous, labels) if previous is not None else ()
+                if any(end == 1440 and status == "off" for _, end, status in prior_spans or ()):
+                    continue
             outage_start = datetime.combine(day, dt_time(0, 0), tzinfo=KYIV)
             outage_start += timedelta(minutes=start_minutes)
             for lead in choices:

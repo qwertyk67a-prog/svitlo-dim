@@ -234,3 +234,15 @@ def test_prune_only_closed_dated_incidents_not_open_emergencies():
     assert "official:incident:emergency:region:closed" not in state
     assert "official:incident:emergency:region:active" in state
     assert "official:incident:gav:region:recent" in state
+
+
+@pytest.mark.parametrize(("last_slot", "count"), [("no", 0), ("yes", 1), ("maybe", 1)])
+def test_midnight_continuation_requires_confirmed_previous_outage(last_slot, count):
+    tomorrow = DAY + timedelta(days=1)
+    src = provider(day=tomorrow)
+    src.preset.time_zone = {"1": "00-01", "2": "01-23", "3": "23-24"}
+    src.fact.days = {
+        str(int(on(0, 0, day=tomorrow).timestamp())): {GROUP: {"1": "no", "2": "yes", "3": "yes"}},
+        str(int(on(0, 0).timestamp())): {GROUP: {"1": "yes", "2": "yes", "3": last_slot}},
+    }
+    assert len(due_reminders(src, GROUP, on(23, 44, 30), (20,), {}, parse_verified)) == count
