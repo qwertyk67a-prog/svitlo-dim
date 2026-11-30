@@ -26,9 +26,14 @@ COMPACT_DAILY_SCHEDULE = True
 GROUP_REMINDER_LEAD = timedelta(minutes=15, seconds=30)
 
 
-def schedule_date(day):
+def schedule_date(day, spans=None):
     weekday = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд")[day.weekday()]
-    return f"{weekday} {day:%d.%m}"
+    label = f"{weekday} {day:%d.%m}"
+    if spans is None:
+        return label
+    hours, minutes = divmod(duration(spans), 60)
+    remainder = f" {minutes} хв" if minutes else ""
+    return f"{label} ({hours} год{remainder})"
 
 
 def interval_line(start, end):
@@ -36,7 +41,7 @@ def interval_line(start, end):
 
 
 def compact_forecast_day(day, spans, group=None, observed_at=None):
-    header = schedule_date(day)
+    header = schedule_date(day, spans)
     if group is not None:
         header += " · Черга " + html.escape(queue_label(group))
     times = [interval_line(a, b) for a, b in upcoming_spans(day, spans, observed_at)]
@@ -65,7 +70,8 @@ def cached_board_spans(cache, group, day):
 
 
 def compact_daily_message(day, spans, *, group=None, conditional=False):
-    date_line = schedule_date(day)
+    spans = sorted(spans)
+    date_line = schedule_date(day, spans)
     if group is not None:
         date_line += " · Черга " + html.escape(queue_label(group))
     lines = [date_line]
@@ -73,7 +79,7 @@ def compact_daily_message(day, spans, *, group=None, conditional=False):
         lines.append("Відключення за графіком скасовано")
         return "\n".join(lines)
     previous_mode = None
-    for a, b, status in sorted(spans):
+    for a, b, status in spans:
         mode = "maybe" if conditional else status
         if mode != previous_mode and (mode == "maybe" or group is not None or previous_mode is not None):
             lines.append("Можливі відключення:" if mode == "maybe" else "Відключення:")
@@ -120,15 +126,12 @@ def resident_plan(state, source, group, window, now, conditional):
                            + [(a, b, "off")])
         old_sig = upcoming_signature(day, [tuple(slot) for slot in saved or ()], now)
         new_sig = upcoming_signature(day, [tuple(slot) for slot in spans], now)
-        if old_sig == new_sig and saved is not None:
-            days[key] = saved
-        else:
-            days[key] = [list(slot) for slot in upcoming_spans(day, spans, now)]
-            changed |= old_sig != new_sig
+        days[key] = [list(slot) for slot in spans]
+        changed |= old_sig != new_sig
     record = {"group": group, "days": days}
     blocks = []
     for key, spans in days.items():
-        lines = [schedule_date(datetime.fromisoformat(key))]
+        lines = [schedule_date(datetime.fromisoformat(key), spans)]
         for a, b, mode in spans:
             prefix = "Можливе відключення " if mode == "maybe" else ""
             lines.append(f"• {prefix}{clock(a)}–{clock(b)}")
@@ -191,7 +194,8 @@ def compact_address_message(value, now):
             midnight = datetime.combine(cursor.date() + timedelta(days=1), datetime.min.time(), KYIV)
             stop = min(end, midnight)
             finish = 1440 if stop == midnight else stop.hour * 60 + stop.minute
-            blocks.append(schedule_date(cursor) + "\n" + interval_line(cursor.hour * 60 + cursor.minute, finish))
+            begin = cursor.hour * 60 + cursor.minute
+            blocks.append(schedule_date(cursor, [(begin, finish)]) + "\n" + interval_line(begin, finish))
             cursor = stop
         return "\n\n".join(blocks)
 
@@ -321,9 +325,9 @@ def minutes_text(minutes):
     return f"{mins} хв"
 
 
-def duration(spans, kind):
-    """Sum lengths without counting potential outages as confirmed."""
-    parts = sorted((a, b) for a, b, status in spans if status == kind)
+def duration(spans, kind=None):
+    """Count covered minutes once, optionally restricting the outage status."""
+    parts = sorted((slot[0], slot[1]) for slot in spans if kind is None or slot[2] == kind)
     total = 0
     if not parts:
         return 0
@@ -1338,7 +1342,7 @@ async def _once():
                             persist()
                             continue
                     message = compact_daily_message(
-                        day, spans if weekly_mode == "combined" and visible else visible,
+                        day, spans if kind == "day" else [],
                         group=group if len(groups) > 1 else None,
                         conditional=uncertain_gpv,
                     )
