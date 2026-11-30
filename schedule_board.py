@@ -116,13 +116,18 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
                 sections.append((day, saved[group]))
             elif group in saved:
                 block = saved[group]
-                if block.startswith(day.strftime("%d.%m.%Y")):
-                    from bot import schedule_date
-                    block = schedule_date(day) + block[len(day.strftime("%d.%m.%Y")):]
-                    block = re.sub(r"^(?=\d{2}:\d{2}–\d{2}:\d{2}$)", "• ", block, flags=re.M)
+                from bot import schedule_date, time_range
+                header, separator, body = block.partition("\n")
+                if "(" not in header:
+                    intervals = re.findall(r"^(?:• )?(\d{2}:\d{2}–\d{2}:\d{2})$", body, re.M)
+                    if intervals or "Відключень за графіком немає" in body:
+                        prefix = re.sub(r"^(?:[А-Яа-яІіЇїЄє]{2} )?\d{2}\.\d{2}(?:\.\d{4})?", "", header)
+                        header = schedule_date(day, map(time_range, intervals)) + prefix
+                        body = re.sub(r"^(?=\d{2}:\d{2}–\d{2}:\d{2}$)", "• ", body, flags=re.M)
+                        block = header + separator + body
                 sections.append((day, block + "\nОстанні збережені дані. Оновлення не підтверджено."))
             elif not include_week and (day == dates[0] or slots is not None):
-                header = format_day(day, [], group=label).splitlines()[0]
+                header = format_day(day, [], group=label).splitlines()[0].replace(" (0 год)", "", 1)
                 sections.append((day, header + "\nПідтверджений графік недоступний"))
     if include_week:
         from bot import compact_forecast_day, upcoming_spans, verified_week
@@ -144,10 +149,10 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
                     continue
                 if not saved_week or day >= monday + timedelta(days=7):
                     continue
-                spans = upcoming_spans(day, saved_week[day.weekday()], now)
-                if not spans:
+                spans = saved_week[day.weekday()]
+                if not upcoming_spans(day, spans, now):
                     continue
-                block = compact_forecast_day(day, spans, label)
+                block = compact_forecast_day(day, spans, label, now)
                 if week is None:
                     block += "\n(останні збережені дані)"
                 sections.append((day, block))

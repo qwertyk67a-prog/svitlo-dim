@@ -28,13 +28,17 @@ class ResidentPlanTest(unittest.TestCase):
         window = self.at(6, 17), self.at(10, 12)
         current, text, changed = self.plan(old, ranges, window)
         self.assertTrue(changed)
-        self.assertEqual(text, "Чт 26.11\n• 06:17–10:12\n• 16:00–20:00")
+        self.assertEqual(text, "Чт 26.11 (7 год 55 хв)\n• 06:17–10:12\n• 16:00–20:00")
         self.assertEqual(self.plan(current, ranges, window), (current, text, False))
 
     def test_past_start_or_finished_interval_is_silent(self):
         old, text, _ = self.plan({}, ["05-09", "16-20"])
-        self.assertEqual(self.plan(old, ["06-09", "16-20"]), (old, text, False))
-        self.assertEqual(self.plan(old, ["06-10", "16-20"], now=self.at(12)), (old, text, False))
+        updated, text, changed = self.plan(old, ["06-09", "16-20"])
+        self.assertFalse(changed)
+        self.assertIn("(7 год)", text)
+        updated, text, changed = self.plan(updated, ["06-10", "16-20"], now=self.at(12))
+        self.assertFalse(changed)
+        self.assertIn("(8 год)", text)
 
     def test_new_current_outage_and_future_cancellation(self):
         old, _, _ = self.plan({}, ["16-20"])
@@ -42,7 +46,7 @@ class ResidentPlanTest(unittest.TestCase):
         self.assertTrue(changed)
         new, text, changed = self.plan(active, ["06-09"])
         self.assertTrue(changed)
-        self.assertEqual(text, "Чт 26.11\n• 06:00–09:00")
+        self.assertEqual(text, "Чт 26.11 (3 год)\n• 06:00–09:00")
         self.assertEqual(self.plan(new, None), (new, text, False))
 
     def test_missing_is_distinct_from_confirmed_empty(self):

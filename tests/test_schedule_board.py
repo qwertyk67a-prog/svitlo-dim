@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pytest
+
 import schedule_board
 from schedule_board import KYIV, answer_commands, quiet, update_pin, build_board
 from types import SimpleNamespace
@@ -79,7 +81,7 @@ def test_invalid_table_keeps_cache_and_rollover_removes_yesterday():
     cache = {}
     def render(day):
         return build_board(cache,source,["q"],day,False,None,True,parse_verified,compact_daily_message)
-    assert render(now) == "Пн 23.11\n• 00:00–12:00"
+    assert render(now) == "Пн 23.11 (12 год)\n• 00:00–12:00"
     source.fact.days[stamp]["q"] = {"1":"yes"}
     assert "00:00–12:00\nОстанні збережені дані" in render(now)
     assert "00:00–12:00" not in render(now.replace(day=24))
@@ -99,8 +101,8 @@ def test_combined_week_respects_facts_stale_forecast_and_sunday_boundary():
                            parse_verified, compact_daily_message, include_week=week)
     text = render(source)
     assert text.count("Ср 25.11") == 1
-    assert "Ср 25.11\n• 12:00–24:00" in text
-    assert "\n\nЧт 26.11\n• 00:00–12:00\n\nПт 27.11" in text
+    assert "Ср 25.11 (12 год)\n• 12:00–24:00" in text
+    assert "\n\nЧт 26.11 (12 год)\n• 00:00–12:00\n\nПт 27.11" in text
     assert "Тижневий" not in text
     assert "Пн 30.11" not in text
     assert "Вт 01.12" not in text
@@ -123,7 +125,30 @@ def test_combined_board_omits_empty_weekend_and_address_footer():
     def render():
         return build_board(cache, source, ["q"], now, False, address, True,
                            parse_verified, compact_daily_message, include_week=True)
-    expected = "Пт 27.11\n• 10:00–16:30\n• 19:00–22:30"
+    expected = "Пт 27.11 (10 год)\n• 10:00–16:30\n• 19:00–22:30"
     assert render() == expected
     address.end_date = "27.11.2026 23:45"
     assert render() == expected
+
+
+@pytest.mark.parametrize("number, intervals, header", [
+    (16, ["00:00–00:30", "04:00–11:00", "14:30–21:30"], "Пн 16.11 (14 год 30 хв)"),
+    (17, ["01:00–08:00", "11:30–18:30", "22:00–24:00"], "Вт 17.11 (16 год)"),
+    (18, ["00:00–05:00", "08:30–15:30", "19:00–24:00"], "Ср 18.11 (17 год)"),
+    (19, ["00:00–02:00", "05:30–12:30", "16:00–23:00"], "Чт 19.11 (16 год)"),
+    (20, ["02:30–09:30", "13:00–20:00", "23:30–24:00"], "Пт 20.11 (14 год 30 хв)"),
+    (21, ["00:00–06:30", "10:00–17:00", "20:30–24:00"], "Сб 21.11 (17 год)"),
+    (22, ["00:00–03:30", "07:00–14:00", "17:30–24:00"], "Нд 22.11 (17 год)"),
+])
+def test_daily_total_in_notice_and_pin(number, intervals, header):
+    from bot import time_range
+    now = datetime(2026, 11, number, 12, tzinfo=KYIV)
+    labels = {str(i): value for i, value in enumerate(intervals)}
+    slots = dict.fromkeys(labels, "no")
+    source = SimpleNamespace(fact=SimpleNamespace(days={str(int(now.timestamp())): {"q": slots}}),
+                             preset=SimpleNamespace(time_zone=labels))
+    expected = "\n".join([header, *["• " + value for value in intervals]])
+    spans = [(*time_range(value), "off") for value in intervals]
+    assert compact_daily_message(now.date(), spans) == expected
+    assert build_board({}, source, ["q"], now, False, None, True,
+                       parse_verified, compact_daily_message) == expected
