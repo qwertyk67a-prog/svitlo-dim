@@ -28,7 +28,7 @@ class ResidentPlanTest(unittest.TestCase):
         window = self.at(6, 17), self.at(10, 12)
         current, text, changed = self.plan(old, ranges, window)
         self.assertTrue(changed)
-        self.assertEqual(text, "Чт 26.11 (7 год 30 хв)\n• 05:30–09:00\n• 16:00–20:00\n• 06:17–10:12 (окреме повідомлення)")
+        self.assertEqual(text, "Чт 26.11 (7 год 30 хв)\n• 05:30–09:00\n• 06:17–10:12 (окреме повідомлення)\n• 16:00–20:00")
         self.assertEqual(self.plan(current, ranges, window), (current, text, False))
 
     def test_past_start_or_finished_interval_is_silent(self):
@@ -54,3 +54,19 @@ class ResidentPlanTest(unittest.TestCase):
         self.assertEqual(self.plan(old, None), (old, text, False))
         self.assertTrue(self.plan(old, [])[2])
         self.assertFalse(self.plan({}, [])[2])
+
+    def test_december_address_rows_stay_in_start_time_order(self):
+        from datetime import timedelta
+        self.now = datetime(2026, 12, 1, 0, 0, tzinfo=KYIV)
+        ranges = ["01:00-04:30", "10:00-16:30", "19:00-22:30"]
+        overnight = self.at(22, 24) - timedelta(days=1), self.at(2, 30)
+        morning = self.at(1, 17), self.at(5, 14)
+        header = "Вт 01.12 (13 год 30 хв)"
+        later = ["• 10:00–16:30", "• 19:00–22:30"]
+        for window, early in [
+            (overnight, ["• 00:00–02:30 (окреме повідомлення)", "• 01:00–04:30"]),
+            (morning, ["• 01:00–04:30", "• 01:17–05:14 (окреме повідомлення)"]),
+        ]:
+            with self.subTest(window=window):
+                _, text, _ = self.plan({}, ranges, window)
+                self.assertEqual(text.splitlines(), [header, *early, *later])

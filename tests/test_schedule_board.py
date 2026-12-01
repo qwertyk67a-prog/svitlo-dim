@@ -169,7 +169,9 @@ def test_daily_notice_and_board_keep_plan_separate(start, end, extra):
     record = {"start": address.start_date, "end": address.end_date, "status": "active"}
     expected = "Пн 30.11 (11 год 30 хв)\n• 00:00–01:30\n• 07:00–10:30\n• 16:00–22:30"
     if extra:
-        expected += f"\n• {start}–{end} (окреме повідомлення)"
+        lines = expected.splitlines()
+        lines.insert(3 if start == "11:50" else 4, f"• {start}–{end} (окреме повідомлення)")
+        expected = "\n".join(lines)
     observed = now.replace(hour=12, minute=41) if start == "11:50" else now
     assert address_notice_with_schedule(record, observed, source, ["q"], False) == expected
     assert build_board({}, source, ["q"], observed, False, address, True,
