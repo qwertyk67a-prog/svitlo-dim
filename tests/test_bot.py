@@ -372,7 +372,7 @@ def test_address_notice_combines_confirmed_hours_on_one_day():
     source = fake_source({now.date(): {GROUP: slots}})
     source.preset.time_zone = labels
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "Сб 28.11 (9 год)\n• 04:00–07:30\n• 13:00–16:30\n• 22:00–24:00\n• 04:11–07:30 (окреме повідомлення)")
+        "Сб 28.11 (9 год)\n• 04:00–07:30\n• 04:11–07:30 (окреме повідомлення)\n• 13:00–16:30\n• 22:00–24:00")
 
 
 def test_evening_address_notice_keeps_earlier_schedule_and_closes_day_at_24():
@@ -395,7 +395,7 @@ def test_overnight_address_notice_adds_today_schedule_after_address_window():
     source = fake_source({now.date(): {GROUP: {"1": "no", "2": "yes", "3": "no"}}})
     source.preset.time_zone = {"1": "00:00-01:30", "2": "01:30-11:00", "3": "11:00-24:00"}
     assert address_notice_with_schedule(record, now, source, [GROUP], False) == (
-        "Сб 28.11\n• 22:21–24:00 (окреме повідомлення)\nДобовий графік не підтверджено.\n\nНд 29.11 (14 год 30 хв)\n• 00:00–01:30\n• 11:00–24:00\n• 00:00–04:00 (окреме повідомлення)")
+        "Сб 28.11\n• 22:21–24:00 (окреме повідомлення)\nДобовий графік не підтверджено.\n\nНд 29.11 (14 год 30 хв)\n• 00:00–01:30\n• 00:00–04:00 (окреме повідомлення)\n• 11:00–24:00")
 
 
 def test_compact_schedule_keeps_every_interval_and_reads_legacy_history():

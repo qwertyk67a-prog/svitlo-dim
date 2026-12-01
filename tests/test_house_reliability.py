@@ -924,8 +924,8 @@ def test_later_address_correction_preserves_evening_outage(tmp_path, monkeypatch
     asyncio.run(bot.once())
     slots["2"] = "no"
     asyncio.run(bot.once())
-    assert sent == ["Вт 24.11 (2 год)\n• 22:00–24:00\n• 12:05–15:30 (окреме повідомлення)",
-                    "Вт 24.11 (9 год)\n• 11:30–18:30\n• 22:00–24:00\n• 12:05–15:30 (окреме повідомлення)"]
+    assert sent == ["Вт 24.11 (2 год)\n• 12:05–15:30 (окреме повідомлення)\n• 22:00–24:00",
+                    "Вт 24.11 (9 год)\n• 11:30–18:30\n• 12:05–15:30 (окреме повідомлення)\n• 22:00–24:00"]
     count = len(sent)
     entry.end_date = "24.11.2026 18:30"
     asyncio.run(bot.once())

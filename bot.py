@@ -105,6 +105,20 @@ def extra_address_line(day, window, block):
     return line + " (окреме повідомлення)"
 
 
+def insert_address_line(block, extra):
+    """Keep plan rows first on ties and retain each section heading."""
+    rows = block.splitlines()
+    start = extra.removeprefix("• ")[:5]
+    for index, row in enumerate(rows):
+        match = re.match(r"^(?:• )?(?:Можливе відключення )?(\d{2}:\d{2})–", row)
+        if match and match[1] > start:
+            if index and rows[index - 1] in ("Можливі відключення:", "Відключення:"):
+                index -= 1
+            rows.insert(index, extra)
+            return "\n".join(rows)
+    return block + "\n" + extra
+
+
 def resident_plan(state, source, group, window, now, conditional):
     """Use the last published spans as the baseline for both Telegram views."""
     old = state.get("board:daily", {})
@@ -150,7 +164,7 @@ def resident_plan(state, source, group, window, now, conditional):
         extra = extra_address_line(datetime.fromisoformat(key).date(), window, block) if end and end > now else ""
         if extra:
             extras[key] = extra
-            block += "\n" + extra
+            block = insert_address_line(block, extra)
         blocks.append(block)
     record["address_lines"] = extras
     changed |= any(old.get("address_lines", {}).get(key) != line for key, line in extras.items())
@@ -257,7 +271,7 @@ def address_notice_with_schedule(value, now, source, groups, conditional, state=
                      if spans is not None else schedule_date(day))
             extra = extra_address_line(day, (start, end), block)
             if extra:
-                block += "\n" + extra
+                block = insert_address_line(block, extra)
             if stale:
                 block += "\nІнші інтервали — за останнім збереженим графіком."
             elif spans is None:
@@ -1365,7 +1379,7 @@ async def _once():
                     )
                     extra = extra_address_line(day, window, message) if window[1] and window[1] > now else ""
                     if extra:
-                        message += "\n" + extra
+                        message = insert_address_line(message, extra)
                     enqueue(priority, key, next_state, message, "schedule")
                 elif message:
                     if house_groups is not None and len(house_groups) > 1:
@@ -1428,7 +1442,7 @@ async def _once():
                         extra = extra_address_line(today, window, message) if addr_end and addr_end > now else ""
                         message = "Уточнено час початку за графіком.\n" + message
                         if extra:
-                            message += "\n" + extra
+                            message = insert_address_line(message, extra)
             if state.get(baseline_key) != record:
                 enqueue(2, baseline_key, record, message, "start_correction")
 

@@ -121,14 +121,14 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
             elif not include_week and (day == dates[0] or slots is not None):
                 header = format_day(day, [], group=label).splitlines()[0].replace(" (0 год)", "", 1)
                 sections.append((day, header + "\nПідтверджений графік недоступний"))
-    from bot import extra_address_line, schedule_date
+    from bot import extra_address_line, insert_address_line, schedule_date
     for day in dates:
         if not any(section_day == day for section_day, _ in sections) and extra_address_line(day, window, ""):
             sections.append((day, schedule_date(day) + "\nПідтверджений графік недоступний"))
     for index, (day, block) in enumerate(sections):
         line = extra_address_line(day, window, block)
         if line:
-            sections[index] = day, block + "\n" + line
+            sections[index] = day, insert_address_line(block, line)
     if include_week:
         from bot import compact_forecast_day, upcoming_spans, verified_week
 
