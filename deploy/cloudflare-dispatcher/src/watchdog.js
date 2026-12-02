@@ -22,8 +22,8 @@ export function assessRuns(runs, nowMs) {
     if (!run || run.status !== "completed" ||
         run.conclusion !== "success" || run.head_branch !== "main" ||
         !["workflow_dispatch", "schedule"].includes(run.event)) return false;
-    const created = Date.parse(run.created_at || "");
-    const age = nowMs - created;
+    const finished = Date.parse(run.updated_at || run.created_at || "");
+    const age = nowMs - finished;
     return Number.isFinite(age) && age >= -60000 &&
       age <= HEALTH_WINDOW_MS;
   });
@@ -37,11 +37,12 @@ async function readGitHub(endpoint, token, fetchFn) {
   };
 
   let response = await fetchFn(endpoint, {
+      cache: "no-store",
       headers: token ? { ...standardHeaders, Authorization: "Bearer " + token } : standardHeaders,
       signal: AbortSignal.timeout(15000),
     });
     if (token && (response.status === 401 || response.status === 403)) {
-      response = await fetchFn(endpoint, { headers: standardHeaders, signal: AbortSignal.timeout(15000) });
+      response = await fetchFn(endpoint, { cache: "no-store", headers: standardHeaders, signal: AbortSignal.timeout(15000) });
     }
     return response.ok ? response.json() : null;
 
@@ -112,9 +113,10 @@ export async function checkExternalHealth(env, fetchFn = fetch, nowMs = Date.now
   }
   const key = STATE_PREFIX + repository;
   const old = (await env.WATCHDOG_KV.get(key, "json")) || null;
-  const healthy = await githubHealthy(
-    repository, env.GH_WORKFLOW_TOKEN, fetchFn, nowMs
-  );
+  const readHealth = () => githubHealthy(repository, env.GH_WORKFLOW_TOKEN, fetchFn, nowMs);
+  const alertDue = old?.status === "suspect" ||
+    (old?.status === "alerted" && nowMs - old.lastAlertMs >= REMINDER_MS);
+  const healthy = await readHealth() || (alertDue && await readHealth());
 
   if (healthy) {
     if (old?.status === "alerted") {
@@ -157,6 +159,16 @@ export async function checkExternalHealth(env, fetchFn = fetch, nowMs = Date.now
     const base = "https://api.github.com/repos/" + repository + "/actions";
     const history = await readGitHub(base + "/workflows/check.yml/runs?per_page=5&branch=main",
       env.GH_WORKFLOW_TOKEN, fetchFn);
+    const latest = history?.workflow_runs?.[0];
+    if (!Array.isArray(history?.workflow_runs)) {
+      detail = "Не вдалося прочитати історію запусків GitHub.";
+    } else if (!latest) {
+      detail = "Не вдається підтвердити запуск. GitHub повернув порожню історію.";
+    } else {
+      detail = "Немає підтвердженої успішної перевірки за 20 хв. " +
+        "Останній видимий запуск #" + latest.run_number + " (" +
+        (latest.conclusion || latest.status) + ").";
+    }
     const failed = history?.workflow_runs?.find(run => run.status === "completed");
     const age = nowMs - Date.parse(failed?.created_at);
     if (failed?.conclusion === "failure" && failed.head_branch === "main" &&
@@ -169,10 +181,10 @@ export async function checkExternalHealth(env, fetchFn = fetch, nowMs = Date.now
       }
     }
   } catch {
-    // The administrator still needs the original alert if GitHub cannot provide details.
+    detail = "Не вдалося прочитати історію або деталі запусків GitHub.";
   }
   await sendTelegram(env, "⚠️ Контроль запусків: " + detail +
-    " Перевірте GitHub Actions. Стан електропостачання будинку невідомий.", fetchFn);
+    " Перевірте GitHub Actions.", fetchFn);
   await env.WATCHDOG_KV.put(
     key, JSON.stringify(record(
       "alerted",

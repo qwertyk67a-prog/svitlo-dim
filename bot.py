@@ -158,8 +158,8 @@ def resident_plan(state, source, group, window, now, conditional):
         for a, b, mode in spans or ():
             prefix = "Можливе відключення " if mode == "maybe" else ""
             lines.append(f"• {prefix}{clock(a)}–{clock(b)}")
-        if not spans:
-            lines.append("Добовий графік не підтверджено." if spans is None else "Відключень за графіком немає")
+        if spans == []:
+            lines.append("Відключень за графіком немає")
         block = "\n".join(lines)
         extra = extra_address_line(datetime.fromisoformat(key).date(), window, block) if end and end > now else ""
         if extra:
@@ -245,6 +245,20 @@ def compact_address_message(value, now):
     return schedule_date(day) + "\n" + detail
 
 
+def saved_daily_plan(state, day, group, conditional):
+    record = (state or {}).get(f"{day.isoformat()}:{group}", {})
+    if not isinstance(record, dict):
+        record = {}
+    if record.get("status") == "cancelled" and "spans" not in record:
+        return [], conditional
+    if isinstance(record.get("spans"), list):
+        return record["spans"], conditional or bool(record.get("conditional"))
+    cache = (state or {}).get("board:cache", {})
+    if cache.get("groups") == [group] and group in cache.get("records", {}).get(day.isoformat(), {}):
+        return cached_board_spans(cache, group, day), conditional
+    return None, conditional
+
+
 def address_notice_with_schedule(value, now, source, groups, conditional, state=None):
     start, end = address_window(value)
     if not (start and end and start < end):
@@ -260,22 +274,15 @@ def address_notice_with_schedule(value, now, source, groups, conditional, state=
         for group in groups or [None]:
             rows = tables.get(day, {}).get(group)
             spans = parse_verified(rows, source.preset.time_zone) if rows is not None else None
-            saved = (state or {}).get(f"{day.isoformat()}:{group}")
-            stale = spans is None and isinstance(saved, dict) and isinstance(saved.get("spans"), list)
             tentative = conditional
-            if stale:
-                spans = saved["spans"]
-                tentative |= bool(saved.get("conditional"))
+            if spans is None:
+                spans, tentative = saved_daily_plan(state, day, group, conditional)
             label = group if len(groups or ()) > 1 else None
             block = (compact_daily_message(day, spans, group=label, conditional=tentative)
                      if spans is not None else schedule_date(day))
             extra = extra_address_line(day, (start, end), block)
             if extra:
                 block = insert_address_line(block, extra)
-            if stale:
-                block += "\nІнші інтервали — за останнім збереженим графіком."
-            elif spans is None:
-                block += "\nДобовий графік не підтверджено."
             blocks.append(block)
         cursor = stop
     return "\n\n".join(blocks)
@@ -1572,7 +1579,7 @@ async def _once():
         cache = state.setdefault("board:cache", {})
         board = shared_text if shared_daily or shared_text else build_board(cache, source, house_groups, now, uncertain_gpv, house,
                             "address_lookup" not in source_problems, parse_verified, compact_daily_message,
-                            include_week=weekly_mode == "combined")
+                            include_week=weekly_mode == "combined", history=state, address_times=window)
         mirror_enabled = os.getenv("UNOFFICIAL_FALLBACK_ENABLED") == "true"
         pin_text = board
         if ((config.get("official_reserve_url") or mirror_enabled)
