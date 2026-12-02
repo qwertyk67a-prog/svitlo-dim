@@ -283,3 +283,17 @@ test("address lookup failure identifies a running schedule in administrator aler
   await checkExternalHealth(cfg, mock, T + 300000);
   assert.match(messages[0], /Оператор не підтвердив чергу будинку/);
 });
+
+
+test("a fresh successful run on retry suppresses the pending alert", async () => {
+  const cfg = env(storage());
+  let reads = 0;
+  const fetchHistory = async url => {
+    assert.match(url, /^https:\/\/api\.github\.com\//);
+    reads++;
+    return response(200, {workflow_runs: reads < 3 ? [] : [record(1)]});
+  };
+  assert.equal(await checkExternalHealth(cfg, fetchHistory, T), "suspect");
+  assert.equal(await checkExternalHealth(cfg, fetchHistory, T), "healthy");
+  assert.equal(reads, 3);
+});
