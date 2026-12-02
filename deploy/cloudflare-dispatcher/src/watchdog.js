@@ -113,9 +113,10 @@ export async function checkExternalHealth(env, fetchFn = fetch, nowMs = Date.now
   }
   const key = STATE_PREFIX + repository;
   const old = (await env.WATCHDOG_KV.get(key, "json")) || null;
-  const healthy = await githubHealthy(
-    repository, env.GH_WORKFLOW_TOKEN, fetchFn, nowMs
-  );
+  const readHealth = () => githubHealthy(repository, env.GH_WORKFLOW_TOKEN, fetchFn, nowMs);
+  const alertDue = old?.status === "suspect" ||
+    (old?.status === "alerted" && nowMs - old.lastAlertMs >= REMINDER_MS);
+  const healthy = await readHealth() || (alertDue && await readHealth());
 
   if (healthy) {
     if (old?.status === "alerted") {
