@@ -83,7 +83,7 @@ def test_invalid_table_keeps_cache_and_rollover_removes_yesterday():
         return build_board(cache,source,["q"],day,False,None,True,parse_verified,compact_daily_message)
     assert render(now) == "Пн 23.11 (12 год)\n• 00:00–12:00"
     source.fact.days[stamp]["q"] = {"1":"yes"}
-    assert "00:00–12:00\nОстанні збережені дані" in render(now)
+    assert render(now) == "Пн 23.11 (12 год)\n• 00:00–12:00"
     assert "00:00–12:00" not in render(now.replace(day=24))
 
 
@@ -176,3 +176,21 @@ def test_daily_notice_and_board_keep_plan_separate(start, end, extra):
     assert address_notice_with_schedule(record, observed, source, ["q"], False) == expected
     assert build_board({}, source, ["q"], observed, False, address, True,
                        parse_verified, compact_daily_message, include_week=True) == expected
+
+
+def test_pin_and_notice_share_saved_plan_when_daily_table_disappears():
+    from bot import address_notice_with_schedule
+    now = datetime(2026, 12, 1, 16, 24, tzinfo=KYIV)
+    forecast = SimpleNamespace(get_day=lambda _: SimpleNamespace(slots={"1": "no"}))
+    preset = SimpleNamespace(is_active=True, time_zone={"1": "00-24"}, groups={"q": forecast})
+    source = SimpleNamespace(preset=preset, fact=SimpleNamespace(days={}))
+    addr = SimpleNamespace(start_date="01.12.2026 10:22", end_date="01.12.2026 16:30")
+    record = {"status": "active", "start": addr.start_date, "end": addr.end_date}
+    for state in ({}, {"2026-12-01:q": {"spans": [[60, 270, "off"], [600, 990, "off"], [1140, 1350, "off"]]}}):
+        board = build_board({}, source, ["q"], now, False, addr, True, parse_verified,
+                            compact_daily_message, include_week=True, history=state)
+        notice = address_notice_with_schedule(record, now, source, ["q"], False, state)
+        assert board.count("Вт 01.12") == 1
+        assert board.split("\n\n")[0] == notice
+        assert "недоступний" not in board
+        assert ("19:00–22:30" in notice) == bool(state)

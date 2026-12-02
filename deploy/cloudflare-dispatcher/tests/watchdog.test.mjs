@@ -51,6 +51,7 @@ function env(kv) {
 test("recent successful main run is accepted; wrong branches and stale runs are ignored", () => {
   assert.equal(assessRuns([record(19)], T), true);
   assert.equal(assessRuns([record(21)], T), false);
+  assert.equal(assessRuns([{...record(25), updated_at: new Date(T - 60000).toISOString()}], T), true);
   assert.equal(assessRuns([{...record(1), head_branch: "feature"}], T), false);
   assert.equal(assessRuns([{...record(1), conclusion: "failure"}], T), false);
   assert.equal(assessRuns([{...record(1), event: "push"}], T), false);

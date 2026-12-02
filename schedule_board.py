@@ -71,7 +71,7 @@ def api(token, method, **params):
 
 
 def build_board(cache, source, groups, now, conditional, address, reliable, parse, format_day,
-                include_week=False):
+                include_week=False, history=None, address_times=None):
     groups = sorted(groups or [])
     if groups and groups != cache.get("groups"):
         cache.clear()
@@ -91,6 +91,8 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
         start, end = exact_provider_time(address.start_date), exact_provider_time(address.end_date)
         if start and end and start < end and now < end:
             window = start, end
+    if reliable and address_times and all(address_times) and now < address_times[1]:
+        window = address_times
     sections = []
     for day in dates:
         date_key = day.isoformat()
@@ -99,9 +101,13 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
             slots = daily.get(day, {}).get(group)
             spans = parse(slots, source.preset.time_zone) if source and slots is not None else None
             label = group if len(cache["groups"]) > 1 else None
+            day_conditional = conditional
+            if spans is None and history is not None and reliable:
+                from bot import saved_daily_plan
+                spans, day_conditional = saved_daily_plan(history, day, group, conditional)
             if spans is not None and reliable:
                 if spans:
-                    saved[group] = format_day(day, spans, group=label, conditional=conditional)
+                    saved[group] = format_day(day, spans, group=label, conditional=day_conditional)
                 else:
                     header = format_day(day, [], group=label).splitlines()[0]
                     saved[group] = header + "\nВідключень за графіком немає"
@@ -117,18 +123,16 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
                         header = schedule_date(day, map(time_range, intervals)) + prefix
                         body = re.sub(r"^(?=\d{2}:\d{2}–\d{2}:\d{2}$)", "• ", body, flags=re.M)
                         block = header + separator + body
-                sections.append((day, block + "\nОстанні збережені дані. Оновлення не підтверджено."))
-            elif not include_week and (day == dates[0] or slots is not None):
-                header = format_day(day, [], group=label).splitlines()[0].replace(" (0 год)", "", 1)
-                sections.append((day, header + "\nПідтверджений графік недоступний"))
+                sections.append((day, block))
     from bot import extra_address_line, insert_address_line, schedule_date
     for day in dates:
         if not any(section_day == day for section_day, _ in sections) and extra_address_line(day, window, ""):
-            sections.append((day, schedule_date(day) + "\nПідтверджений графік недоступний"))
+            sections.append((day, schedule_date(day)))
     for index, (day, block) in enumerate(sections):
         line = extra_address_line(day, window, block)
         if line:
             sections[index] = day, insert_address_line(block, line)
+    address_days = {day for day, _ in sections if extra_address_line(day, window, "")}
     if include_week:
         from bot import compact_forecast_day, upcoming_spans, verified_week
 
@@ -145,7 +149,7 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
             label = group if len(cache["groups"]) > 1 else None
             for n in range(7):
                 day = dates[0] + timedelta(days=n)
-                if group in records.get(day.isoformat(), {}):
+                if day in address_days or group in records.get(day.isoformat(), {}):
                     continue
                 if not saved_week or day >= monday + timedelta(days=7):
                     continue
@@ -157,9 +161,6 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
                     block += "\n(останні збережені дані)"
                 sections.append((day, block))
     sections = [block for _, block in sorted(sections, key=lambda entry: entry[0])]
-    if not sections:
-        from bot import schedule_date
-        sections.append(schedule_date(now) + "\nПідтверджений графік недоступний")
     return "\n\n".join(sections)
 
 
