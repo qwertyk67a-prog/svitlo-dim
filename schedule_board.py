@@ -71,7 +71,7 @@ def api(token, method, **params):
 
 
 def build_board(cache, source, groups, now, conditional, address, reliable, parse, format_day,
-                include_week=False, history=None, address_times=None):
+                include_week=False, history=None, address_times=None, day_blocks=None):
     groups = sorted(groups or [])
     if groups and groups != cache.get("groups"):
         cache.clear()
@@ -94,7 +94,7 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
     if reliable and address_times and all(address_times) and now < address_times[1]:
         window = address_times
     sections = []
-    for day in dates:
+    for day in dates if day_blocks is None else ():
         date_key = day.isoformat()
         saved = records.setdefault(date_key, {})
         for group in cache.get("groups", []):
@@ -133,6 +133,9 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
         if line:
             sections[index] = day, insert_address_line(block, line)
     address_days = {day for day, _ in sections if extra_address_line(day, window, "")}
+    if day_blocks is not None:
+        sections = [(day, block) for day, block in day_blocks.items() if block]
+        address_days = set(day_blocks)
     if include_week:
         from bot import compact_forecast_day, upcoming_spans, verified_week
 

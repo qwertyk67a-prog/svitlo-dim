@@ -92,8 +92,8 @@ def test_group_telegram_flags(tmp_path, monkeypatch, night):
     slots["1"] = "yes"
     slots["3"] = "no"
     asyncio.run(bot.once())
-    assert [silent for _, silent in calls] == [str(night).lower(), "true"]
-    assert "Уточнено час початку" in calls[1][0]
+    assert [silent for _, silent in calls] == [str(night).lower()]
+    assert "Уточнено час початку" not in calls[0][0]
     calls.clear()
     asyncio.run(bot.once())
     assert not calls

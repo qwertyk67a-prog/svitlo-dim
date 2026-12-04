@@ -1028,7 +1028,9 @@ def test_combined_active_start_revisions_update_pin_and_notify_once(tmp_path, mo
     assert "20:00–24:00" in pins[-1]
     # Simulate an installed checkpoint that only has the rendered board.
     state = bot.state_read(path)
-    state.pop("board:start_baseline")
+    state.pop("2026-11-19:GPV3.1:view")
+    state["board:cache"] = {"groups": ["GPV3.1"], "records": {
+        "2026-11-19": {"GPV3.1": pins[-1]}}}
     bot.state_write(path, state)
     if address_revision:
         entry.start_date = "19.11.2026 20:15"
