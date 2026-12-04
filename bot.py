@@ -171,6 +171,71 @@ def resident_plan(state, source, group, window, now, conditional):
     return record, "\n\n".join(blocks), changed
 
 
+def daily_evidence(rows, labels):
+    full = parse_verified(rows, labels)
+    if full is not None:
+        return "full", full
+    # Only individually recognized slots can contribute to a partial plan.
+    recognized = {}
+    for key, value in (rows.items() if isinstance(rows, dict) else ()):
+        if key not in labels:
+            continue
+        try:
+            _, unknown = intervals({key: value}, labels)
+        except (ValueError, RuntimeError):
+            continue
+        if not unknown:
+            recognized[key] = value
+    if not recognized:
+        return "missing", []
+    return "partial", intervals(recognized, labels)[0]
+
+
+def current_day_view(day, rows, labels, window, now, conditional, old):
+    status, spans = daily_evidence(rows, labels)
+    spans = [[a, b, "maybe" if conditional else mode] for a, b, mode in spans]
+    confirmed = old.get("confirmed")
+    if status == "full":
+        confirmed = now.strftime("%d.%m.%Y %H:%M")
+    tracked = bool(spans) or (status != "full" and old.get("tracked", False))
+    header = schedule_date(day, spans if spans or status == "full" else None)
+    lines = [header]
+    if status == "full" and not spans:
+        lines.append("Відключень за графіком немає")
+    for a, b, mode in spans:
+        prefix = "Можливе відключення " if mode == "maybe" else ""
+        lines.append(f"• {prefix}{clock(a)}–{clock(b)}")
+    block = "\n".join(lines)
+    extra = extra_address_line(day, window, block) if window[1] and window[1] > now else ""
+    visible = list(spans)
+    if extra:
+        block = insert_address_line(block, extra)
+        visible.append([*time_range(extra.split()[1]), "off"])
+    if status == "missing" and tracked:
+        note = "Актуальність графіка не підтверджено."
+        if confirmed:
+            note += f" Остання успішна перевірка — {confirmed}."
+        block += "\n" + note + f"\nОстання спроба перевірки — {now:%d.%m.%Y %H:%M}."
+    elif status == "partial" and (visible or tracked):
+        block += "\nДобовий графік неповний."
+    elif not visible:
+        block = ""
+    record = dict(status=status, confirmed=confirmed, tracked=bool(tracked),
+                  visible=sorted(visible), spans=spans, address_line=extra)
+    before = old.get("visible", [])
+    changed = before != record["visible"]
+    # Compare complete original bounds for ongoing outages, but let elapsed
+    # intervals and expired address announcements leave the board silently.
+    changed = changed and sorted(upcoming_spans(day, before, now)) != sorted(upcoming_spans(day, record["visible"], now))
+    availability_changed = status != old.get("status") and old.get("tracked", False)
+    promoted = bool(old.get("address_line") and not extra and before == record["visible"] and status == "full")
+    notify = bool(block) and (changed or availability_changed) and not promoted
+    if not block and status == "full" and old.get("tracked") and (old.get("status") != "full" or upcoming_spans(day, before, now)):
+        notify = True
+    message = block or (header + "\nВідключень за графіком немає")
+    return record, block, message if notify else None
+
+
 def address_window(record):
     from alerts import exact_provider_time
     if not isinstance(record, dict) or record.get("status") != "active":
@@ -736,6 +801,8 @@ def _map_state_key(key, mapping):
             return key
         queue, start, lead = parts
         suffix = f":{start}:{lead}"
+    if queue not in mapping and queue.endswith(":view") and queue[:-5] in mapping:
+        return prefix + mapping[queue[:-5]] + ":view"
     if queue in mapping:
         return prefix + mapping[queue] + suffix
     # Restore older checkpoints that pseudonymized only a composite ID's prefix.
@@ -794,6 +861,8 @@ def sound_for_change(origin, key, previous, current, now):
     """Compare only the part of the changed plan still relevant today in Kyiv."""
     today = now.date().isoformat()
     old = previous if isinstance(previous, dict) else {}
+    if origin == "day_view":
+        return key[:10] == today and upcoming_signature(now.date(), old.get("visible", []), now) != upcoming_signature(now.date(), current["visible"], now)
     if origin == "start_correction":
         return False
     if origin == "reminder":
@@ -1162,7 +1231,7 @@ async def _once():
             LOG.warning("Офіційні оголошення недоступні: %s", type(exc).__name__)
             source_problems.append("official_feed")
 
-    shared_daily = COMPACT_DAILY_SCHEDULE and weekly_mode != "combined" and len(house_groups or ()) == 1
+    shared_daily = COMPACT_DAILY_SCHEDULE and len(house_groups or ()) == 1
     combined_home = weekly_mode == "combined" and len(house_groups or ()) == 1
     cache = state.get("board:cache", {})
     minute = now.hour * 60 + now.minute
@@ -1423,7 +1492,7 @@ async def _once():
                 reminder_starts[key] = planned
                 enqueue(5, key, {"sent": True}, message, "reminder", deadline)
 
-    if combined_home and address_ok and source and source.preset:
+    if combined_home and not shared_daily and address_ok and source and source.preset:
         group = house_groups[0]
         stamp = str(int(midnight.timestamp()))
         rows = source.fact.days.get(stamp, {}).get(group) if source.fact else None
@@ -1454,11 +1523,52 @@ async def _once():
                 enqueue(2, baseline_key, record, message, "start_correction")
 
     shared_text = ""
+    day_blocks = {}
     if shared_daily and address_ok:
-        record, shared_text, changed = resident_plan(
-            state, source, house_groups[0], window, now, uncertain_gpv)
-        if record != state.get("board:daily"):
-            enqueue(2, "board:daily", record, shared_text if changed else None, "resident_plan")
+        group = house_groups[0]
+        labels = source.preset.time_zone if source and source.preset else {}
+        tables = {datetime.fromtimestamp(int(stamp), KYIV).date(): groups
+                  for stamp, groups in source.fact.days.items()} if source and source.fact else {}
+        if house is not None:
+            from alerts import exact_provider_time
+            window = (exact_provider_time(house.start_date), exact_provider_time(house.end_date))
+            if not all(window):
+                window = None, None
+        for day in (today, today + timedelta(days=1)):
+            rows = tables.get(day, {}).get(group)
+            date_key = day.isoformat()
+            key = f"{date_key}:{group}:view"
+            old = state.get(key)
+            if old is None:
+                prior, tentative = saved_daily_plan(state, day, group, False)
+                daily = state.get("board:daily", {})
+                if daily.get("group") == group:
+                    prior = daily.get("days", {}).get(date_key, prior)
+                prior = [[a, b, "maybe" if tentative else mode] for a, b, mode in prior or ()]
+                old = dict(status="full", visible=prior, tracked=bool(prior))
+                former = address_window(state.get("address:last_outage"))
+                old_extra = extra_address_line(day, former, compact_daily_message(day, prior))
+                if old_extra and former[1] > now:
+                    old["visible"] = sorted([*prior, [*time_range(old_extra.split()[1]), "off"]])
+            record, block, message = current_day_view(day, rows, labels, window, now, uncertain_gpv, old)
+            if (message and old.get("status") == record["status"] and address_record
+                    and old.get("address_line") == record["address_line"]
+                    and address_record.get("corrected_start") and all(window)
+                    and window[0] <= now < window[1] and day == today
+                    and upcoming_signature(day, old.get("visible", []), now)
+                    == upcoming_signature(day, record["visible"], now)):
+                message = None
+            day_blocks[day] = block
+            if record["status"] == "missing" and record["tracked"]:
+                record["warning_text"] = block
+                if not message and old.get("warning_id"):
+                    record["warning_id"] = old["warning_id"]
+                    if block != old.get("warning_text"):
+                        enqueue(2, key, record, block, "edit_warning")
+                        continue
+            if record != state.get(key):
+                enqueue(2, key, record, message, "day_view")
+        shared_text = "\n\n".join(filter(None, day_blocks.values()))
 
     # Preserve order among official announcements (e.g. start then cancel).
     # A failed send must not advance the official feed checkpoint.
@@ -1502,6 +1612,19 @@ async def _once():
             LOG.info("Пропущено прострочене нагадування: %s", _anonymize_state(key))
             continue
         try:
+            if origin == "edit_warning":
+                if not dry_run:
+                    from schedule_board import api, APIError
+                    try:
+                        api(token, "editMessageText", chat_id=chat, message_id=value["warning_id"], text=message)
+                    except APIError as exc:
+                        if exc.code == 400 and "message to edit not found" in exc.description:
+                            value.pop("warning_id", None)
+                        elif exc.code != 400 or "message is not modified" not in exc.description:
+                            raise
+                state[key] = value
+                persist()
+                continue
             if dry_run:
                 LOG.info("DRY-RUN: сформовано сповіщення %s; Telegram не викликано", _anonymize_state(key))
             else:
@@ -1514,7 +1637,9 @@ async def _once():
                     telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed,
                                   reminder_start=reminder_starts[key])
                 else:
-                    telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed)
+                    delivered_id = telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed)
+                    if origin == "day_view" and value.get("warning_text") and delivered_id:
+                        value["warning_id"] = delivered_id
         except Exception as exc:
             if origin == "official":
                 official_failed = True
@@ -1577,9 +1702,11 @@ async def _once():
                 state.pop(name, None)
             state["board:owner"] = owner
         cache = state.setdefault("board:cache", {})
-        board = shared_text if shared_daily or shared_text else build_board(cache, source, house_groups, now, uncertain_gpv, house,
+        board = shared_text if shared_daily and not combined_home else build_board(cache, source, house_groups, now, uncertain_gpv, house,
                             "address_lookup" not in source_problems, parse_verified, compact_daily_message,
-                            include_week=weekly_mode == "combined", history=state, address_times=window)
+                            include_week=weekly_mode == "combined", history=state, address_times=window, day_blocks=day_blocks if shared_daily else None)
+        if shared_daily and not board and state.get("board:pin", {}).get("id"):
+            board = "Опублікованих інтервалів відключень немає."
         mirror_enabled = os.getenv("UNOFFICIAL_FALLBACK_ENABLED") == "true"
         pin_text = board
         if ((config.get("official_reserve_url") or mirror_enabled)
@@ -1598,7 +1725,7 @@ async def _once():
                 LOG.warning("Резервний графік недоступний: %s", type(exc).__name__)
         persist()
         pin_result = "unknown"
-        actions = ([update_pin] if pin_enabled and address_ok and pin_text and "resident_plan" not in problems else []) + ([answer_commands] if now_enabled or menus_enabled else [])
+        actions = ([update_pin] if pin_enabled and address_ok and pin_text and "day_view" not in problems else []) + ([answer_commands] if now_enabled or menus_enabled else [])
         if not address_ok:
             board = "Чергу будинку не підтверджено. Актуальний графік недоступний."
         board = board or "Підтверджений графік недоступний"
