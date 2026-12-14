@@ -1571,6 +1571,11 @@ async def _once():
                 if old_extra and former[1] > now:
                     old["visible"] = sorted([*prior, [*time_range(old_extra.split()[1]), "off"]])
             record, block, message = current_day_view(day, rows, labels, window, now, uncertain_gpv, old)
+            if (message and combine_address and address_record and address_record.get("sent_separately")
+                    and address_window(address_record) == window and all(window)
+                    and record["spans"] == old.get("spans", []) and record["address_line"]):
+                # The separate address alert already covered this change.
+                message = None
             if cached_assignment and not record["spans"]:
                 # Do not consume a cancellation before confirming the house.
                 continue
@@ -1658,6 +1663,8 @@ async def _once():
                 state["address:later_schedules"] = sorted(set(covered + [key]))
         elif origin == "address" and key == "address:last_outage":
             state["address:later_schedules"] = []
+            if not combine_address:
+                value["sent_separately"] = True
         last_send = time.monotonic()
         if origin == "official":
             state["official:last_id"] = max(
@@ -1720,9 +1727,10 @@ async def _once():
                     if prior.get("spans") and prior.get("status") == "full" and prior.get("confirmed"):
                         history.append("Перевірено " + prior["confirmed"] + "\n" +
                                        compact_daily_message(day, prior["spans"]))
-            if address_ok or house is not None:
-                if all(window) and window[1] > now and address_record:
-                    history.append("За адресою\n" + compact_address_message(address_record, now))
+            direct = state.get("address:last_outage")
+            direct_window = address_window(direct)
+            if house is not None and all(direct_window) and direct_window[1] > now:
+                history.append("За адресою\n" + compact_address_message(direct, now))
             reason = ("⚠️ Добовий графік недоступний." if house_groups else
                       "⚠️ Чергу будинку не підтверджено. Графік недоступний.")
             board = "\n\n".join([reason, *history])

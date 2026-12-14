@@ -265,6 +265,8 @@ export async function checkSources(env, fetchFn = fetch, now = Date.now()) {
   if (!current) return "unknown";
   const old = await env.WATCHDOG_KV.get(key, "json") || [];
   const previous = current.some((v,i) => v && !old[i]) ? await inspect(ids[1]) : null;
+  // A failed directory cannot attest that an earlier assignment problem cleared.
+  if (current[0] && old[3]) current[3] = true;
   const active = current.map((v,i) => Boolean(v && (old[i] || previous?.[i])));
   const labels = predicate => sources.filter((_,i) => predicate(i)).map(x => x[1]).join(", ");
   const added = labels(i => active[i] && !old[i]);
