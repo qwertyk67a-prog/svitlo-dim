@@ -1,6 +1,11 @@
 name: Check power schedule
+run-name: ${{ inputs.controller == 'ok' && 'Schedule with controller heartbeat' || 'Check power schedule' }}
 on:
   workflow_dispatch:
+    inputs:
+      controller:
+        type: string
+        required: false
   schedule:
     - cron: '*/5 * * * *'
 permissions:
@@ -86,6 +91,21 @@ jobs:
           POWER_CONFIG_JSON: ${{ secrets.POWER_CONFIG_JSON }}
           STATE_PATH: bot_state.json
         run: python bot.py --once
+      - name: Home directory unavailable
+        if: always() && steps.notify.outputs.directory == 'failed'
+        run: echo "::warning::Home directory unavailable"
+      - name: Daily table unavailable
+        if: always() && steps.notify.outputs.daily == 'failed'
+        run: echo "::warning::Daily table unavailable"
+      - name: Regional feed unavailable
+        if: always() && steps.notify.outputs.feed == 'failed'
+        run: echo "::warning::Regional feed unavailable"
+      - name: Queue assignment unavailable
+        if: always() && steps.notify.outputs.assignment == 'failed'
+        run: echo "::warning::Queue assignment unavailable"
+      - name: Official sources assessed
+        if: always() && steps.notify.outputs.assessed == 'yes'
+        run: echo "Source checks complete"
       - name: Address lookup failed
         if: always() && steps.gate.outputs.active == 'true' && steps.notify.outputs.address_lookup == 'failed'
         run: echo "::warning::The operator did not confirm the address assignment"
