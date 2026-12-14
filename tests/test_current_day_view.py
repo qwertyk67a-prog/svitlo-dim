@@ -115,6 +115,7 @@ def test_failed_request_preserves_pin_and_history(tmp_path, monkeypatch):
     def pin(state, text, *args):
         state["board:pin"] = {"id": 80}
         pins.append(text)
+        args[-1]()
     monkeypatch.setattr(schedule_board, "update_pin", pin)
     asyncio.run(bot.once())
     key = "2026-11-19:GPV3.1:view"
@@ -125,7 +126,9 @@ def test_failed_request_preserves_pin_and_history(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="provider_schedule"):
         asyncio.run(bot.once())
     assert bot.state_read(path)[key] == prior
-    assert len(pins) == len(sent) == 1
+    assert len(pins) == 2 and len(sent) == 1
+    assert "недоступний" in pins[-1] and "20:00–24:00" in pins[-1]
+    assert "Перевірено 19.11.2026 20:30" in pins[-1]
 
 
 def test_compact_house_follows_new_queues_across_restarts(tmp_path, monkeypatch):

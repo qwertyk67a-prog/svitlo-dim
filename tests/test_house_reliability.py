@@ -381,7 +381,7 @@ def test_address_api_failure_uses_last_verified_queues(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="address_lookup"):
         asyncio.run(bot.once())
     assert checked == [("GPV3.1",)]
-    assert messages == []
+    assert len(messages) == 1 and "Орієнтовний графік" in messages[0]
 
 
 def test_address_failure_without_cache_does_not_invent_group(tmp_path, monkeypatch):

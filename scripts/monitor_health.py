@@ -49,6 +49,18 @@ def analyze(runs, now, max_age_seconds=MAX_AGE_SECONDS):
     return int(max(0, seconds))
 
 
+def check_controller(runs, now):
+    # A normal GitHub schedule or manual dispatch is not controller activity.
+    for run in runs:
+        if (isinstance(run, dict) and run.get("head_branch") == "main"
+                and run.get("event") == "workflow_dispatch"
+                and run.get("display_title") == "Schedule with controller heartbeat"):
+            age = (now - parse_time(run.get("created_at"))).total_seconds()
+            if -60 <= age <= 30 * 60:
+                return
+    raise RuntimeError("No controller heartbeat in 30 minutes")
+
+
 def main():
     activation = os.getenv("BOT_ENABLED", "").strip()
     if activation == "false":
@@ -78,7 +90,10 @@ def main():
         raise RuntimeError("GitHub monitor history unavailable") from None
     if not isinstance(data, dict):
         raise RuntimeError("GitHub monitor history malformed")
-    age = analyze(data.get("workflow_runs"), datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    if os.getenv("CHECK_CONTROLLER") == "true":
+        check_controller(data.get("workflow_runs") or [], now)
+    age = analyze(data.get("workflow_runs"), now)
     print("Last successful production monitor check age (seconds):", age)
     print("Health assessment: OK")
 

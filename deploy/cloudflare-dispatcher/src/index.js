@@ -3,9 +3,9 @@
  * Contains no address, provider URL, Telegram token or chat ID.
  * This Worker exposes no HTTP request handler.
  */
-import { checkExternalHealth, checkPinHealth } from "./watchdog.js";
+import { checkExternalHealth, checkPinHealth, checkSources } from "./watchdog.js";
 
-async function dispatchGitHub(env) {
+async function dispatchGitHub(env, heartbeat) {
     if (env.ENABLED !== "true") {
       console.log("Dispatch disabled");
       return;
@@ -34,7 +34,7 @@ async function dispatchGitHub(env) {
         "User-Agent": "svitlo-cron-dispatcher",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ ref }),
+      body: JSON.stringify(heartbeat ? { ref, inputs: { controller: "ok" } } : { ref }),
     });
     if (response.status !== 204) {
       // Do not log response bodies or secrets.
@@ -45,29 +45,13 @@ async function dispatchGitHub(env) {
 
 export default {
   async scheduled(_event, env, _ctx) {
-    let dispatchError = null;
-    try {
-      await dispatchGitHub(env);
-    } catch (error) {
-      dispatchError = error;
-    }
-
-    let healthError = null;
-    if (env.WATCHDOG_ENABLED === "true") {
-      try {
-        const result = await checkExternalHealth(env);
-        console.log("External health status:", result);
-      } catch (error) {
-        // A watchdog error must not prevent dispatch on the next Cron tick.
-        // Never log API response bodies, Telegram URLs or secret values.
-        healthError = error;
-      }
-    }
-    if (env.WATCHDOG_ENABLED === "true") {
-      const pin = await checkPinHealth(env);
-      console.log("Schedule pin health:", pin);
-    }
-    if (dispatchError) throw dispatchError;
-    if (healthError) throw healthError;
+    const enabled = env.WATCHDOG_ENABLED === "true";
+    const results = enabled ? await Promise.allSettled([
+      checkExternalHealth(env), checkPinHealth(env), checkSources(env),
+    ]) : [];
+    const failure = results.find(r => r.status === "rejected");
+    // Dispatch even if a controller check failed. Never attach a false heartbeat.
+    await dispatchGitHub(env, enabled && !failure);
+    if (failure) throw failure.reason;
   },
 };
