@@ -15,12 +15,12 @@ def view(rows, old=None, window=NONE, minutes=0):
 def test_partial_loss_recheck_and_recovery():
     full, _, _ = view({"1": "no", "2": "yes", "3": "no"})
     partial, block, message = view({"2": "second", "3": "unknown"}, full, minutes=5)
-    assert message == block and "16:00–20:00" in block and "неповний" in block
+    assert message == block and "16:00–20:00" in block and "неповний" not in block
     assert "00:00–12:00" not in block and "20:00–24:00" not in block
     missing, block, message = view(None, partial, minutes=10)
-    assert message == block and "Актуальність" in block and "•" not in block
+    assert message is None and not block and missing["confirmed"] == full["confirmed"]
     _, block, message = view(None, missing, minutes=15)
-    assert message is None and "10:31" in block and "10:46" in block
+    assert message is None and not block
     empty, block, message = view(dict.fromkeys(LABELS, "yes"), missing)
     assert not block and message
     assert view(dict.fromkeys(LABELS, "yes"), empty)[1:] == ("", None)
@@ -39,7 +39,7 @@ def test_address_only_then_identical_daily_interval():
     assert message == block and "22:00–24:00" in message and "окреме" not in message
 
 
-def test_missing_day_edits_delivered_warning_without_another_send(tmp_path, monkeypatch):
+def test_missing_day_clears_pin_without_warning(tmp_path, monkeypatch):
     import asyncio
     import bot
     import schedule_board
@@ -81,8 +81,84 @@ def test_missing_day_edits_delivered_warning_without_another_send(tmp_path, monk
     for _ in range(2):
         instant[0] += timedelta(minutes=5)
         asyncio.run(bot.once())
-    assert len(sends) == 2 and edits == [(2, pins[-1])]
-    assert "20:30" in pins[-1] and "20:40" in pins[-1] and "•" not in pins[-1]
+    assert len(sends) == 1 and not edits
+    assert pins[-1] == "Опублікованих інтервалів відключень немає."
     instant[0] += timedelta(days=1)
     asyncio.run(bot.once())
-    assert len(sends) == 2 and "19.11" not in pins[-1]
+    assert len(sends) == 1 and "19.11" not in pins[-1]
+
+
+def test_only_visible_changes_trigger_publication():
+    rows = {"1": "yes", "2": "no", "3": "yes"}
+    full, text, _ = view(rows)
+    partial, block, message = view({"2": "no"}, full)
+    assert block == text and message is None
+    assert view(rows, partial)[1:] == (text, None)
+    assert view({"1": "yes"}, partial)[1:] == ("", None)
+    window = NOW.replace(hour=12, minute=0), NOW.replace(hour=20, minute=0)
+    _, block, message = view(None, full, window)
+    assert "окреме повідомлення" in block and "Актуальність" not in block
+    assert message is None
+
+
+def test_failed_request_preserves_pin_and_history(tmp_path, monkeypatch):
+    import asyncio
+    import bot
+    import pytest
+    import schedule_board
+    from test_house_reliability import _late_test_setup
+
+    path, _, sent = _late_test_setup(tmp_path, monkeypatch, {"1": "yes", "2": "yes", "3": "no"})
+    monkeypatch.setattr(bot, "COMPACT_DAILY_SCHEDULE", True)
+    monkeypatch.setenv("TELEGRAM_SCHEDULE_BOARD", "true")
+    pins = []
+    def pin(state, text, *args):
+        state["board:pin"] = {"id": 80}
+        pins.append(text)
+    monkeypatch.setattr(schedule_board, "update_pin", pin)
+    asyncio.run(bot.once())
+    key = "2026-11-19:GPV3.1:view"
+    prior = bot.state_read(path)[key]
+    async def offline(*args):
+        raise TimeoutError
+    monkeypatch.setattr(bot, "get_schedule", offline)
+    with pytest.raises(RuntimeError, match="provider_schedule"):
+        asyncio.run(bot.once())
+    assert bot.state_read(path)[key] == prior
+    assert len(pins) == len(sent) == 1
+
+
+def test_compact_house_follows_new_queues_across_restarts(tmp_path, monkeypatch):
+    import asyncio
+    import bot
+    import provider_transport
+    import schedule_board
+    from test_house_reliability import setup, setup_address, _late_schedule, _FixedDatetime
+
+    path = tmp_path / "state.json"
+    setup(monkeypatch, path)
+    address = setup_address(monkeypatch)
+    monkeypatch.setattr(bot, "datetime", _FixedDatetime)
+    monkeypatch.setattr(bot, "COMPACT_DAILY_SCHEDULE", True)
+    monkeypatch.setenv("TELEGRAM_SCHEDULE_BOARD", "true")
+    monkeypatch.setattr(bot.time, "sleep", lambda _: None)
+    sent, pins = [], []
+    async def load(config):
+        source, _ = _late_schedule({})
+        table = next(iter(source.fact.days.values()))
+        for group, slot in zip(("GPV3.1", "GPV8.2", "GPV9.1"), ("no", "second", "first")):
+            table[group] = {"1": "yes", "2": "yes", "3": slot}
+        return source
+    monkeypatch.setattr(provider_transport, "get_schedule", load)
+    monkeypatch.setattr(bot, "telegram_send", lambda t, c, text, **kw: sent.append(text))
+    monkeypatch.setattr(schedule_board, "update_pin", lambda state, text, *args: pins.append(text))
+    asyncio.run(bot.once())
+    for queue, span in (("GPV8.2", "22:00–24:00"), ("GPV9.1", "20:00–22:00")):
+        sent.clear()
+        address["queues"] = [queue]
+        asyncio.run(bot.once())
+        asyncio.run(bot.once())
+        assert len(sent) == 2
+        assert queue in sent[0] and "Змінилися" in sent[0]
+        assert span in sent[1] and span in pins[-1]
+        assert "20:00–24:00" not in pins[-1]
