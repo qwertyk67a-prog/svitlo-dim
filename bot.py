@@ -211,14 +211,8 @@ def current_day_view(day, rows, labels, window, now, conditional, old):
     if extra:
         block = insert_address_line(block, extra)
         visible.append([*time_range(extra.split()[1]), "off"])
-    if status == "missing" and tracked:
-        note = "Актуальність графіка не підтверджено."
-        if confirmed:
-            note += f" Остання успішна перевірка — {confirmed}."
-        block += "\n" + note + f"\nОстання спроба перевірки — {now:%d.%m.%Y %H:%M}."
-    elif status == "partial" and (visible or tracked):
-        block += "\nДобовий графік неповний."
-    elif not visible:
+    # Keep evidence metadata private. Only actual intervals belong on the board.
+    if not visible:
         block = ""
     record = dict(status=status, confirmed=confirmed, tracked=bool(tracked),
                   visible=sorted(visible), spans=spans, address_line=extra)
@@ -227,9 +221,7 @@ def current_day_view(day, rows, labels, window, now, conditional, old):
     # Compare complete original bounds for ongoing outages, but let elapsed
     # intervals and expired address announcements leave the board silently.
     changed = changed and sorted(upcoming_spans(day, before, now)) != sorted(upcoming_spans(day, record["visible"], now))
-    availability_changed = status != old.get("status") and old.get("tracked", False)
-    promoted = bool(old.get("address_line") and not extra and before == record["visible"] and status == "full")
-    notify = bool(block) and (changed or availability_changed) and not promoted
+    notify = bool(block) and changed
     if not block and status == "full" and old.get("tracked") and (old.get("status") != "full" or upcoming_spans(day, before, now)):
         notify = True
     message = block or (header + "\nВідключень за графіком немає")
@@ -1524,7 +1516,9 @@ async def _once():
 
     shared_text = ""
     day_blocks = {}
-    if shared_daily and address_ok:
+    # A failed request is not evidence that a published date disappeared.
+    preserve_board = shared_daily and source is None
+    if shared_daily and address_ok and not preserve_board:
         group = house_groups[0]
         labels = source.preset.time_zone if source and source.preset else {}
         tables = {datetime.fromtimestamp(int(stamp), KYIV).date(): groups
@@ -1559,13 +1553,6 @@ async def _once():
                     == upcoming_signature(day, record["visible"], now)):
                 message = None
             day_blocks[day] = block
-            if record["status"] == "missing" and record["tracked"]:
-                record["warning_text"] = block
-                if not message and old.get("warning_id"):
-                    record["warning_id"] = old["warning_id"]
-                    if block != old.get("warning_text"):
-                        enqueue(2, key, record, block, "edit_warning")
-                        continue
             if record != state.get(key):
                 enqueue(2, key, record, message, "day_view")
         shared_text = "\n\n".join(filter(None, day_blocks.values()))
@@ -1612,19 +1599,6 @@ async def _once():
             LOG.info("Пропущено прострочене нагадування: %s", _anonymize_state(key))
             continue
         try:
-            if origin == "edit_warning":
-                if not dry_run:
-                    from schedule_board import api, APIError
-                    try:
-                        api(token, "editMessageText", chat_id=chat, message_id=value["warning_id"], text=message)
-                    except APIError as exc:
-                        if exc.code == 400 and "message to edit not found" in exc.description:
-                            value.pop("warning_id", None)
-                        elif exc.code != 400 or "message is not modified" not in exc.description:
-                            raise
-                state[key] = value
-                persist()
-                continue
             if dry_run:
                 LOG.info("DRY-RUN: сформовано сповіщення %s; Telegram не викликано", _anonymize_state(key))
             else:
@@ -1637,9 +1611,7 @@ async def _once():
                     telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed,
                                   reminder_start=reminder_starts[key])
                 else:
-                    delivered_id = telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed)
-                    if origin == "day_view" and value.get("warning_text") and delivered_id:
-                        value["warning_id"] = delivered_id
+                    telegram_send(token, chat, message, deadline=deadline, sound_allowed=sound_allowed)
         except Exception as exc:
             if origin == "official":
                 official_failed = True
@@ -1725,7 +1697,7 @@ async def _once():
                 LOG.warning("Резервний графік недоступний: %s", type(exc).__name__)
         persist()
         pin_result = "unknown"
-        actions = ([update_pin] if pin_enabled and address_ok and pin_text and "day_view" not in problems else []) + ([answer_commands] if now_enabled or menus_enabled else [])
+        actions = ([update_pin] if pin_enabled and address_ok and not preserve_board and pin_text and "day_view" not in problems else []) + ([answer_commands] if now_enabled or menus_enabled else [])
         if not address_ok:
             board = "Чергу будинку не підтверджено. Актуальний графік недоступний."
         board = board or "Підтверджений графік недоступний"
