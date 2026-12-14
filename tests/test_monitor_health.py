@@ -98,3 +98,13 @@ def test_missing_or_invalid_activation_is_visible(monkeypatch, value):
     monkeypatch.setenv("BOT_ENABLED", value)
     with pytest.raises(RuntimeError, match="Invalid BOT_ENABLED"):
         monitor_health.main()
+
+
+def test_controller_requires_recent_marked_dispatch():
+    run = dict(event="workflow_dispatch", head_branch="main", created_at=NOW.isoformat(),
+               display_title="Schedule with controller heartbeat")
+    monitor_health.check_controller([run], NOW)
+    for other in [dict(run, event="schedule"), dict(run, display_title="Check power schedule"),
+                  dict(run, created_at=(NOW - timedelta(minutes=31)).isoformat())]:
+        with pytest.raises(RuntimeError, match="heartbeat"):
+            monitor_health.check_controller([other], NOW)

@@ -1086,6 +1086,7 @@ async def _once():
     reminder_starts = {}
 
     # Queue assignments come only from the official address response.
+    identifiers = None
     house = None
     address_source = None
     rejected_groups = ()
@@ -1108,7 +1109,8 @@ async def _once():
                     return_exceptions=True,
                 )
                 if isinstance(house, BaseException):
-                    raise house
+                    error, house = house, None
+                    raise error
             else:
                 house = await fetch_address_status(private_address)
             identifiers = house.group_ids if house is not None else None
@@ -1161,7 +1163,11 @@ async def _once():
             source_problems.append("address_lookup")
             # An old or un-timestamped assignment is not safe indefinitely.
             cached = state.get("house:verified_groups", state.get("house:groups"))
-            if cached and cached_queue_is_fresh(
+            # A conflicting assignment overrides the old binding, even on later retries.
+            if identifiers:
+                state.pop("house:last_verified_at", None)
+                persist()
+            if not identifiers and cached and cached_queue_is_fresh(
                     state.get("house:last_verified_at"), now):
                 try:
                     backup = state.get("house:queue_backup")
@@ -1223,6 +1229,29 @@ async def _once():
             LOG.warning("Офіційні оголошення недоступні: %s", type(exc).__name__)
             source_problems.append("official_feed")
 
+    try:
+        if house_groups is not None:
+            if address_source is None:
+                source, groups = await get_schedule(house_groups)
+            else:
+                source, groups = address_source, list(house_groups)
+        else:
+            source, groups = None, []
+            # Probe the table independently. Never pick a row without a binding.
+            if private_address and os.getenv("CHECK_SOURCE_HEALTH") == "true" and os.getenv("GITHUB_OUTPUT"):
+                from provider_transport import get_schedule as probe
+                raw = await probe(config)
+                if not raw.fact or not raw.fact.days or not raw.preset.time_zone:
+                    raise ValueError("Missing official daily table")
+    except Exception as exc:
+        LOG.error("Графік оператор недоступний: %s", type(exc).__name__)
+        source_problems.append("provider_schedule")
+        source, groups = None, []
+
+    if source and source.fact is None and COMPACT_DAILY_SCHEDULE:
+        source_problems.append("provider_schedule")
+        source = None
+    combine_address = address_ok and source is not None
     shared_daily = COMPACT_DAILY_SCHEDULE and len(house_groups or ()) == 1
     combined_home = weekly_mode == "combined" and len(house_groups or ()) == 1
     cache = state.get("board:cache", {})
@@ -1231,7 +1260,13 @@ async def _once():
     address_record = state.get("address:last_outage")
     window = address_window(address_record)
     address_start_changed = False
-    if address_ok and house is not None:
+    cached_assignment = not address_ok and bool(house_groups)
+    warning = ""
+    if cached_assignment:
+        verified = datetime.fromisoformat(state["house:last_verified_at"]).astimezone(KYIV)
+        warning = ("⚠️ Орієнтовний графік. Чергу будинку востаннє підтверджено "
+                   + verified.strftime("%d.%m.%Y о %H-й годині") + ".")
+    if house is not None:
         try:
             from alerts import address_decision
             for _channel, key, value, message in address_decision(
@@ -1254,7 +1289,7 @@ async def _once():
                         value["corrected_start"] = True
                     address_record = value
                     window = address_window(value)
-                if shared_daily and key == "address:last_outage":
+                if combine_address and shared_daily and key == "address:last_outage":
                     window = address_window(value)
                     if all(window) or value.get("status") == "expired":
                         message = None
@@ -1262,19 +1297,6 @@ async def _once():
         except Exception as exc:
             LOG.warning("Адресні події недоступні: %s", type(exc).__name__)
             source_problems.append("address_events")
-
-    try:
-        if house_groups is not None:
-            if address_source is None:
-                source, groups = await get_schedule(house_groups)
-            else:
-                source, groups = address_source, list(house_groups)
-        else:
-            source, groups = None, []
-    except Exception as exc:
-        LOG.error("Графік оператор недоступний: %s", type(exc).__name__)
-        source_problems.append("provider_schedule")
-        source, groups = None, []
 
     if rejected_groups and source and source.fact:
         today_rows = source.fact.days.get(str(int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())), {})
@@ -1299,7 +1321,7 @@ async def _once():
             emergency_states[key] = value.get("status")
     uncertain_gpv = any(x == "active" for x in emergency_states.values())
 
-    if source and address_ok:
+    if source and (address_ok or cached_assignment):
         # Absence of an unpublished daily table is normal. A PUBLISHED
         # table containing unknown or incomplete slots is not: fail visibly
         # rather than silently treating a broken table as "nothing changed".
@@ -1322,6 +1344,8 @@ async def _once():
         for group in groups:
             for key, payload, kind, parts in collect_notifications(
                     source, group, today, state, weekly_mode == "separate"):
+                if cached_assignment and kind != "day":
+                    continue
                 if kind in ("week", "week_cancel") and weekly_mode != "separate":
                     continue
                 if shared_daily and kind in ("day", "day_cancel"):
@@ -1465,7 +1489,7 @@ async def _once():
                     enqueue(priority, key, next_state, message, "schedule")
 
             # Exact lead-time reminders are independent of schedule-change notices.
-            if uncertain_gpv:
+            if uncertain_gpv or cached_assignment:
                 continue
             for key, message, deadline in due_reminders(
                     source, group, datetime.now(KYIV), leads, state, parse_verified):
@@ -1517,13 +1541,15 @@ async def _once():
     shared_text = ""
     day_blocks = {}
     # A failed request is not evidence that a published date disappeared.
-    preserve_board = shared_daily and source is None
-    if shared_daily and address_ok and not preserve_board:
+    preserve_board = source is None
+    if shared_daily and source is not None:
         group = house_groups[0]
         labels = source.preset.time_zone if source and source.preset else {}
         tables = {datetime.fromtimestamp(int(stamp), KYIV).date(): groups
                   for stamp, groups in source.fact.days.items()} if source and source.fact else {}
-        if house is not None:
+        if not combine_address:
+            window = (None, None)
+        elif house is not None:
             from alerts import exact_provider_time
             window = (exact_provider_time(house.start_date), exact_provider_time(house.end_date))
             if not all(window):
@@ -1545,6 +1571,9 @@ async def _once():
                 if old_extra and former[1] > now:
                     old["visible"] = sorted([*prior, [*time_range(old_extra.split()[1]), "off"]])
             record, block, message = current_day_view(day, rows, labels, window, now, uncertain_gpv, old)
+            if cached_assignment and not record["spans"]:
+                # Do not consume a cancellation before confirming the house.
+                continue
             if (message and old.get("status") == record["status"] and address_record
                     and old.get("address_line") == record["address_line"]
                     and address_record.get("corrected_start") and all(window)
@@ -1580,10 +1609,14 @@ async def _once():
                 f"{date_key}:{group}" in covered for group in house_groups)
             old = None if same_run or newer_schedule else state.get(key)
             same_day_sent = same_run and start and _end and start.date() == (_end - timedelta(microseconds=1)).date()
-            if same_day_sent or address_already_announced(value, old, state, house_groups, now, uncertain_gpv):
+            if not combine_address:
+                message = "За адресою\n" + compact_address_message(value, now)
+            elif same_day_sent or address_already_announced(value, old, state, house_groups, now, uncertain_gpv):
                 message = None
             else:
                 message = address_notice_with_schedule(value, now, source, house_groups, uncertain_gpv, state)
+        if message and warning and origin in ("day_view", "schedule"):
+            message = warning + "\n" + message
         if not message:
             state[key] = value
             persist()
@@ -1644,7 +1677,7 @@ async def _once():
     pin_enabled = os.getenv("TELEGRAM_SCHEDULE_BOARD") == "true"
     now_enabled = os.getenv("NOW_COMMAND_ENABLED", "false") == "true"
     menus_enabled = os.getenv("PERSONAL_SUBSCRIPTIONS_ENABLED") == "true"
-    if not dry_run and (pin_enabled and address_ok or now_enabled or menus_enabled):
+    if not dry_run and (pin_enabled or now_enabled or menus_enabled):
         from schedule_board import APIError, api, answer_commands, build_board, quiet, update_pin
         configured_chat = str(chat)
         def call(method, **params):
@@ -1677,7 +1710,27 @@ async def _once():
         board = shared_text if shared_daily and not combined_home else build_board(cache, source, house_groups, now, uncertain_gpv, house,
                             "address_lookup" not in source_problems, parse_verified, compact_daily_message,
                             include_week=weekly_mode == "combined", history=state, address_times=window, day_blocks=day_blocks if shared_daily else None)
-        if shared_daily and not board and state.get("board:pin", {}).get("id"):
+        has_pin = bool(state.get("board:pin", {}).get("id"))
+        if preserve_board:
+            # Rebuild only dated blocks for this binding. Never imply restoration.
+            history = []
+            if shared_daily:
+                for day in (today, today + timedelta(days=1)):
+                    prior = state.get(f"{day.isoformat()}:{house_groups[0]}:view", {})
+                    if prior.get("spans") and prior.get("status") == "full" and prior.get("confirmed"):
+                        history.append("Перевірено " + prior["confirmed"] + "\n" +
+                                       compact_daily_message(day, prior["spans"]))
+            if address_ok or house is not None:
+                if all(window) and window[1] > now and address_record:
+                    history.append("За адресою\n" + compact_address_message(address_record, now))
+            reason = ("⚠️ Добовий графік недоступний." if house_groups else
+                      "⚠️ Чергу будинку не підтверджено. Графік недоступний.")
+            board = "\n\n".join([reason, *history])
+        if warning and not board and has_pin:
+            board = "Підтверджених інтервалів для будинку немає. Зміни потребують перевірки."
+        if warning and board:
+            board = warning + "\n" + board
+        if shared_daily and not board and has_pin and not cached_assignment:
             board = "Опублікованих інтервалів відключень немає."
         mirror_enabled = os.getenv("UNOFFICIAL_FALLBACK_ENABLED") == "true"
         pin_text = board
@@ -1697,8 +1750,8 @@ async def _once():
                 LOG.warning("Резервний графік недоступний: %s", type(exc).__name__)
         persist()
         pin_result = "unknown"
-        actions = ([update_pin] if pin_enabled and address_ok and not preserve_board and pin_text and "day_view" not in problems else []) + ([answer_commands] if now_enabled or menus_enabled else [])
-        if not address_ok:
+        actions = ([update_pin] if pin_enabled and (not preserve_board or has_pin) and pin_text and "day_view" not in problems else []) + ([answer_commands] if now_enabled or menus_enabled else [])
+        if cached_assignment and not board:
             board = "Чергу будинку не підтверджено. Актуальний графік недоступний."
         board = board or "Підтверджений графік недоступний"
         for action in actions:
@@ -1728,6 +1781,19 @@ async def _once():
         if output:
             with open(output, "a", encoding="utf-8") as report:
                 print(f"pin_health={pin_result}", file=report)
+    if private_address and os.getenv("CHECK_SOURCE_HEALTH") == "true" and os.getenv("GITHUB_OUTPUT"):
+        failures = {
+            "directory": house is None,
+            "assignment": not address_ok and house is not None,
+            "daily": any(p in source_problems for p in
+                         ("provider_schedule", "invalid_daily_fact", "invalid_daily_timestamp")),
+            "feed": "official_feed" in source_problems,
+        }
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
+            for name, failed in failures.items():
+                if failed:
+                    print(name + "=failed", file=report)
+            print("assessed=yes", file=report)
     if "address_lookup" in source_problems and os.getenv("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
             print("address_lookup=failed", file=report)

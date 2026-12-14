@@ -297,3 +297,41 @@ test("a fresh successful run on retry suppresses the pending alert", async () =>
   assert.equal(await checkExternalHealth(cfg, fetchHistory, T), "healthy");
   assert.equal(reads, 3);
 });
+
+test("source outage, duplicate run, total loss and recovery", async () => {
+  const {checkSources} = await import("../src/watchdog.js");
+  let state, ids = [2,2], failures = ["Home directory"];
+  const messages = [];
+  const cfg = env({get: async () => state, put: async (_,v) => {state = JSON.parse(v);}});
+  const read = async (url, req) => {
+    if (url.includes("/workflows/")) return response(200, {workflow_runs: ids.map(id =>
+      ({...record(5), id, conclusion:"failure"}))});
+    if (url.includes("/jobs")) return response(200, {jobs:[{steps:[
+        "Official sources assessed", ...failures.map(x => x+" unavailable")
+      ].map(name => ({name,conclusion:"success"}))}]});
+    messages.push(JSON.parse(req.body));
+    return response(200,{ok:true});
+  };
+  const check = () => checkSources(cfg,read,T);
+  await check();
+  assert.equal(messages.length,0);
+  ids = [2,1];
+  await check();
+  await check();
+  assert.equal(messages.length,1);
+  assert.match(messages[0].text,/адресний/);
+  ids = [4,3];
+  failures.push("Daily table","Regional feed");
+  await check();
+  assert.match(messages[1].text,/всі три/);
+  assert.equal(messages[1].chat_id,cfg.WATCHDOG_TELEGRAM_CHAT_ID);
+  ids = [];
+  await check();
+  assert.equal(messages.length,2);
+  ids = [5];
+  failures = [];
+  await check();
+  await check();
+  assert.equal(messages.length,3);
+  assert.match(messages[2].text,/відновлено/);
+});

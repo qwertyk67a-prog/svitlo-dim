@@ -231,3 +231,53 @@ export async function checkPinHealth(env, fetchFn = fetch, nowMs = Date.now()) {
   await env.WATCHDOG_KV.put(key, "alerted");
   return "alerted";
 }
+
+// Only fixed step names cross the GitHub -> private Telegram boundary.
+const sources = [
+  ["Home directory", "адресний довідник"],
+  ["Daily table", "добова таблиця"],
+  ["Regional feed", "обласні оголошення"],
+  ["Queue assignment", "прив’язка черги"],
+];
+
+export async function checkSources(env, fetchFn = fetch, now = Date.now()) {
+  if (env.WATCHDOG_ENABLED !== "true") return "disabled";
+  const repo = verifyRepository(env.TARGET_REPOSITORY);
+  const key = "svitlo:sources:v1:" + repo;
+  const read = path => readGitHub("https://api.github.com/repos/" + repo +
+    "/actions" + path, env.GH_WORKFLOW_TOKEN, fetchFn);
+  const history = await read("/workflows/check.yml/runs?per_page=20&branch=main");
+  const runs = (history?.workflow_runs || []).filter(r =>
+    Number.isSafeInteger(r.id) && r.id > 0 && r.status === "completed" &&
+    r.head_branch === "main" && ["schedule", "workflow_dispatch"].includes(r.event) &&
+    now >= Date.parse(r.created_at) && now - Date.parse(r.created_at) <= HEALTH_WINDOW_MS
+  ).sort((a,b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id);
+  async function inspect(id) {
+    if (!id) return null;
+    const jobs = await read("/runs/" + id + "/jobs");
+    const steps = jobs?.jobs?.flatMap(j => j.steps || []) || [];
+    const passed = name => steps.some(s => s.name === name && s.conclusion === "success");
+    if (!passed("Official sources assessed")) return null;
+    return sources.map(([name]) => passed(name + " unavailable"));
+  }
+  const ids = [...new Set(runs.map(r => r.id))];
+  const current = await inspect(ids[0]);
+  if (!current) return "unknown";
+  const old = await env.WATCHDOG_KV.get(key, "json") || [];
+  const previous = current.some((v,i) => v && !old[i]) ? await inspect(ids[1]) : null;
+  const active = current.map((v,i) => Boolean(v && (old[i] || previous?.[i])));
+  const labels = predicate => sources.filter((_,i) => predicate(i)).map(x => x[1]).join(", ");
+  const added = labels(i => active[i] && !old[i]);
+  const recovered = labels(i => old[i] && !current[i]);
+  if (!added && !recovered) return "unchanged";
+  const lines = [];
+  if (added) {
+    const total = active.slice(0,3).every(Boolean);
+    lines.push((total ? "🚨 Недоступні всі три офіційні джерела: " :
+      "⚠️ Дві перевірки не підтвердили дані: ") + labels(i => active[i]) + ".");
+  }
+  if (recovered) lines.push("✅ Перевірку відновлено: " + recovered + ".");
+  await sendTelegram(env, lines.join("\n"), fetchFn);
+  await env.WATCHDOG_KV.put(key, JSON.stringify(active));
+  return "sent";
+}
