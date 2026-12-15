@@ -126,9 +126,9 @@ def test_combined_board_omits_empty_weekend_and_address_footer():
         return build_board(cache, source, ["q"], now, False, address, True,
                            parse_verified, compact_daily_message, include_week=True)
     expected = "Пт 27.11 (10 год)\n• 10:00–16:30\n• 19:00–22:30"
-    assert render() == expected + "\n• 19:30–23:27 (окреме повідомлення)"
+    assert render() == expected.replace("(10 год)", "(10 год 57 хв)") + "\n• 19:30–23:27 (окреме повідомлення)"
     address.end_date = "27.11.2026 23:45"
-    assert render() == expected + "\n• 19:30–23:45 (окреме повідомлення)"
+    assert render() == expected.replace("(10 год)", "(11 год 15 хв)") + "\n• 19:30–23:45 (окреме повідомлення)"
 
 
 @pytest.mark.parametrize("number, intervals, header", [
@@ -170,6 +170,8 @@ def test_daily_notice_and_board_keep_plan_separate(start, end, extra):
     expected = "Пн 30.11 (11 год 30 хв)\n• 00:00–01:30\n• 07:00–10:30\n• 16:00–22:30"
     if extra:
         lines = expected.splitlines()
+        if start == "11:50":
+            lines[0] = "Пн 30.11 (15 год 40 хв)"
         lines.insert(3 if start == "11:50" else 4, f"• {start}–{end} (окреме повідомлення)")
         expected = "\n".join(lines)
     observed = now.replace(hour=12, minute=41) if start == "11:50" else now

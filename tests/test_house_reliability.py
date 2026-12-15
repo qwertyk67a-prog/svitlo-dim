@@ -885,7 +885,7 @@ def test_schedule_cancellation_keeps_confirmed_address_outage_visible(tmp_path, 
     current["source"]["3"] = "yes"
     asyncio.run(bot.once())
     assert sent == ["Чт 19.11 (4 год)\n• 20:00–24:00\n• 20:10–23:30 (окреме повідомлення)",
-                    "Чт 19.11 (0 год)\nВідключень за графіком немає\n• 20:10–23:30 (окреме повідомлення)"]
+                    "Чт 19.11 (3 год 20 хв)\nВідключень за графіком немає\n• 20:10–23:30 (окреме повідомлення)"]
 
 
 
@@ -924,7 +924,7 @@ def test_later_address_correction_preserves_evening_outage(tmp_path, monkeypatch
     asyncio.run(bot.once())
     slots["2"] = "no"
     asyncio.run(bot.once())
-    assert sent == ["Вт 24.11 (2 год)\n• 12:05–15:30 (окреме повідомлення)\n• 22:00–24:00",
+    assert sent == ["Вт 24.11 (5 год 25 хв)\n• 12:05–15:30 (окреме повідомлення)\n• 22:00–24:00",
                     "Вт 24.11 (9 год)\n• 11:30–18:30\n• 12:05–15:30 (окреме повідомлення)\n• 22:00–24:00"]
     count = len(sent)
     entry.end_date = "24.11.2026 18:30"
