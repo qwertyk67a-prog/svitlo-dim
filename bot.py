@@ -106,17 +106,28 @@ def extra_address_line(day, window, block):
 
 
 def insert_address_line(block, extra):
-    """Keep plan rows first on ties and retain each section heading."""
+    """Insert the address row and count the union of displayed daily intervals."""
     rows = block.splitlines()
     start = extra.removeprefix("• ")[:5]
+    pattern = r"^(?:• )?(?:Можливе відключення )?(\d{2}:\d{2}–\d{2}:\d{2})(?: \(окреме повідомлення\))?$"
     for index, row in enumerate(rows):
-        match = re.match(r"^(?:• )?(?:Можливе відключення )?(\d{2}:\d{2})–", row)
-        if match and match[1] > start:
+        match = re.match(pattern, row)
+        if match and match[1][:5] > start:
             if index and rows[index - 1] in ("Можливі відключення:", "Відключення:"):
                 index -= 1
             rows.insert(index, extra)
-            return "\n".join(rows)
-    return block + "\n" + extra
+            break
+    else:
+        rows.append(extra)
+    spans = [time_range(match[1]) for row in rows if (match := re.fullmatch(pattern, row))]
+    hours, minutes = divmod(duration(spans), 60)
+    total = f" ({hours} год" + (f" {minutes} хв" if minutes else "") + ")"
+    for index, row in enumerate(rows):
+        match = re.match(r"^([А-Яа-яІіЇїЄє]{2} \d{2}\.\d{2})(?: \(\d+ год(?: \d+ хв)?\))?", row)
+        if match:
+            rows[index] = match[1] + total + row[match.end():]
+            break
+    return "\n".join(rows)
 
 
 def resident_plan(state, source, group, window, now, conditional):
