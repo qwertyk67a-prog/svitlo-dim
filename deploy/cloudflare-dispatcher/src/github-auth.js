@@ -67,7 +67,9 @@ export async function githubAuthorization(env, fetchFn = fetch, nowMs = Date.now
   try {
     response = await fetchFn("https://api.github.com/app/installations/" + config.installationId + "/access_tokens", {
       method: "POST",
-      redirect: "error",
+      // Older Workers compatibility dates do not support redirect: "error".
+      // Never follow a redirect with a signed assertion; only HTTP 201 is accepted.
+      redirect: "manual",
       signal: AbortSignal.timeout(15000),
       headers: {
         Authorization: "Bearer " + assertion,
