@@ -196,3 +196,30 @@ def test_pin_and_notice_share_saved_plan_when_daily_table_disappears():
         assert board.split("\n\n")[0] == notice
         assert "недоступний" not in board
         assert ("19:00–22:30" in notice) == bool(state)
+
+
+def test_empty_daily_table_address_notice_board_and_now_agree():
+    from bot import address_notice_with_schedule
+    now = datetime(2026, 12, 26, 21, 36, tzinfo=KYIV)
+    labels = {"1": "00-24"}
+    source = SimpleNamespace(
+        preset=SimpleNamespace(time_zone=labels, groups={}, is_active=False),
+        fact=SimpleNamespace(days={
+            str(int(now.timestamp())): {"q": {"1": "yes"}},
+            str(int((now + timedelta(days=1)).timestamp())): {"q": {"1": "yes"}},
+        }),
+    )
+    address = SimpleNamespace(start_date="26.12.2026 20:56", end_date="27.12.2026 00:56")
+    record = {"status": "active", "start": address.start_date, "end": address.end_date}
+    expected = ("Сб 26.12 (3 год 4 хв)\n• 20:56–24:00 (окреме повідомлення)\n\n"
+                "Нд 27.12 (0 год 56 хв)\n• 00:00–00:56 (окреме повідомлення)")
+    assert address_notice_with_schedule(record, now, source, ["q"], False) == expected
+    board = build_board({}, source, ["q"], now, False, address, True,
+                        parse_verified, compact_daily_message, include_week=True)
+    assert board == expected
+    sent = []
+    def call(method, **kwargs):
+        assert method == "getUpdates"
+        return [{"update_id": 1, "message": {"text": "/now", "chat": {"id": -1}}}]
+    answer_commands({}, board, "-1", call, lambda chat, text: sent.append(text), lambda: None)
+    assert sent == [expected]

@@ -106,8 +106,12 @@ def extra_address_line(day, window, block):
 
 
 def insert_address_line(block, extra):
-    """Insert the address row and count the union of displayed daily intervals."""
-    rows = block.splitlines()
+    """Insert an address row, suppress empty-plan text, and count the interval union."""
+    # The absence or cancellation of scheduled outages is not the absence of
+    # an address outage. Keep this presentation rule shared by all callers.
+    rows = [row for row in block.splitlines() if row not in (
+        "Відключень за графіком немає", "Відключення за графіком скасовано",
+    )]
     start = extra.removeprefix("• ")[:5]
     pattern = r"^(?:• )?(?:Можливе відключення )?(\d{2}:\d{2}–\d{2}:\d{2})(?: \(окреме повідомлення\))?$"
     for index, row in enumerate(rows):
