@@ -165,3 +165,29 @@ def test_compact_house_follows_new_queues_across_restarts(tmp_path, monkeypatch)
         assert queue in sent[0] and "Змінилися" in sent[0]
         assert span in sent[1] and span in pins[-1]
         assert "20:00–24:00" not in pins[-1]
+
+
+def test_empty_schedule_with_address_event_across_midnight():
+    now = datetime(2026, 12, 26, 21, 36, tzinfo=KYIV)
+    window = now.replace(hour=20, minute=56), (
+        now + timedelta(days=1)).replace(hour=0, minute=56)
+    clear = dict.fromkeys(LABELS, "yes")
+    for day, expected in [
+        (now.date(), "Сб 26.12 (3 год 4 хв)\n• 20:56–24:00 (окреме повідомлення)"),
+        (now.date() + timedelta(days=1), "Нд 27.12 (0 год 56 хв)\n• 00:00–00:56 (окреме повідомлення)"),
+    ]:
+        record, block, message = current_day_view(day, clear, LABELS, window, now, False, {})
+        assert block == message == expected
+        assert record["status"] == "full" and record["spans"] == []
+        assert current_day_view(day, clear, LABELS, window, now, False, record)[1:] == (expected, None)
+        # Unknown table data must not turn an address event into a cancellation.
+        assert current_day_view(day, None, LABELS, window, now, False, record)[1:] == (expected, None)
+
+
+def test_confirmed_cancellation_without_address_still_notifies_once():
+    record, _, _ = view({"1": "yes", "2": "no", "3": "yes"})
+    clear = dict.fromkeys(LABELS, "yes")
+    updated, block, message = view(clear, record)
+    assert block == ""
+    assert message == "Пт 04.12 (0 год)\nВідключень за графіком немає"
+    assert view(clear, updated)[1:] == ("", None)
