@@ -17,6 +17,7 @@ test("signs a valid RS256 JWT, limits repository and actions, accepts installati
   const result = await githubAuthorization(environment(), async (url, options) => {
     assert.equal(url, "https://api.github.com/app/installations/456/access_tokens");
     assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "manual");
     assert.deepEqual(JSON.parse(options.body), { repository_ids: [789], permissions: { actions: "write" } });
     const [header, payload, signature] = options.headers.Authorization.slice(7).split(".");
     assert.equal(JSON.parse(Buffer.from(header, "base64url")).alg, "RS256");
@@ -45,6 +46,17 @@ test("rejects mismatched repo and invalid key before network access", async () =
   const fetchFn = () => assert.fail("unexpected request");
   await assert.rejects(githubAuthorization(environment({ repository: "other/repo" }), fetchFn, now), /do not match/);
   await assert.rejects(githubAuthorization(environment({ privateKey: "not a key" }), fetchFn, now), /signing failed/);
+});
+
+test("does not follow redirects with the GitHub App assertion", async () => {
+  let calls = 0;
+  const fetchFn = async (_url, options) => {
+    calls++;
+    assert.equal(options.redirect, "manual");
+    return new Response(null, { status: 302, headers: { Location: "https://example.invalid/" } });
+  };
+  await assert.rejects(githubAuthorization(environment(), fetchFn, now), /HTTP 302/);
+  assert.equal(calls, 1);
 });
 
 test("rejects token denial, expired token, or missing write permission without logging response", async () => {
