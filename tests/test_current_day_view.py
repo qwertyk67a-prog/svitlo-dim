@@ -15,7 +15,7 @@ def view(rows, old=None, window=NONE, minutes=0):
 def test_partial_loss_recheck_and_recovery():
     full, _, _ = view({"1": "no", "2": "yes", "3": "no"})
     partial, block, message = view({"2": "second", "3": "unknown"}, full, minutes=5)
-    assert message == block and "16:00–20:00" in block and "неповний" not in block
+    assert message == block and "16:00–20:00" in block and "Неповні дані графіка" in block
     assert "00:00–12:00" not in block and "20:00–24:00" not in block
     missing, block, message = view(None, partial, minutes=10)
     assert message is None and not block and missing["confirmed"] == full["confirmed"]
@@ -92,7 +92,7 @@ def test_only_visible_changes_trigger_publication():
     rows = {"1": "yes", "2": "no", "3": "yes"}
     full, text, _ = view(rows)
     partial, block, message = view({"2": "no"}, full)
-    assert block == text and message is None
+    assert block.startswith(text) and "Неповні дані графіка" in block and message is None
     assert view(rows, partial)[1:] == (text, None)
     assert view({"1": "yes"}, partial)[1:] == ("", None)
     window = NOW.replace(hour=12, minute=0), NOW.replace(hour=20, minute=0)

@@ -46,9 +46,12 @@ def test_board_only_edits_its_own_card_after_migration():
         calls.append((method,args["message_id"]))
         if method == "pinChatMessage":
             top["message_id"] = args["message_id"]
+        elif method == "editMessageText":
+            top["text"] = args["text"]
         return True
     def send(chat,text):
         calls.append(("send", 11))
+        top["text"] = text
         return 11
     for text in ("first","first","updated"):
         update_pin(state,text,"123",call,send,lambda:None)
@@ -102,7 +105,7 @@ def test_combined_week_respects_facts_stale_forecast_and_sunday_boundary():
     text = render(source)
     assert text.count("Ср 25.11") == 1
     assert "Ср 25.11 (12 год)\n• 12:00–24:00" in text
-    assert "\n\nЧт 26.11 (12 год)\n• 00:00–12:00\n\nПт 27.11" in text
+    assert "\n\nЧт 26.11 (12 год)\n• 00:00–12:00\n(тижневий прогноз)\n\nПт 27.11" in text
     assert "Тижневий" not in text
     assert "Пн 30.11" not in text
     assert "Вт 01.12" not in text

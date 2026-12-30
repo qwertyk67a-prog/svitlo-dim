@@ -36,10 +36,15 @@ def official_posts(page):
             continue
         if stamp.tzinfo is None:
             continue
+        # Telegram wraps inline bold/emoji elements using separate nodes.
+        # Preserve actual HTML line breaks, not a newline at every inline node.
+        for br in content.find_all("br"):
+            br.replace_with("\n")
+        body = content.get_text("", strip=False).strip()
         entries.append({
             "id": int(match.group(1)),
             "date": stamp.astimezone(KYIV),
-            "text": content.get_text("\n", strip=True),
+            "text": body,
             "url": "https://t.me/" + slug + "/" + match.group(1),
         })
     return sorted(entries, key=lambda p: p["id"])
@@ -51,7 +56,8 @@ def regional_event(post):
     A regional headline is insufficient if the text identifies another town.
     Territorial relevance is checked independently by coverage_for_house().
     """
-    lines = post["text"].strip().splitlines()
+    lines = [line.strip() for line in post["text"].strip().splitlines()
+             if re.search(r"[А-Яа-яІіЇїЄєҐґ]", line)]
     if not lines:
         return None
     title = re.sub(r"^[^А-Яа-яІіЇїЄєҐґ]+", "", lines[0]).strip().casefold()
@@ -74,7 +80,7 @@ def regional_event(post):
     )
     if not target and not order:
         return None
-    context = " ".join(lines[:3]).casefold()[:650]
+    context = " ".join(lines[:5]).casefold()[:1000]
     if order and not any(
         name in context for name in area_forms
     ) and not re.search(r"по\s+всій\s+україн\w*|в\s+усіх\s+областях", context):
@@ -101,6 +107,14 @@ def regional_event(post):
     ):
         kind = "area"
     else:
+        return None
+    # A negated or merely hypothetical introduction is not an active regime.
+    if not restore_gpv and re.search(
+        r"\b(?:не\s+(?:запроваджен|застосован|введен|діють|тривають|продовжен)\w*|"
+        r"мож(?:уть|ливі|ливе)\s+(?:бути\s+)?(?:запроваджен\w*|застосован\w*|введен\w*)|"
+        r"не\s+плану\w*\s+(?:запровад|застос|введ)\w*)",
+        context,
+    ):
         return None
     if restore_gpv or re.search(
         r"скасован|завершено|завершені|закінчен|відмінено|"
@@ -334,6 +348,8 @@ def region_candidates(page, state, now, scope=None):
     by_scope = {}
     unresolved = []
     active_keys = _active_official_keys(state)
+    parser_version = 2
+    recheck = old_id is not None and not first_run and state.get("official:parser_version") != parser_version
     for post in posts:
         pid = str(post["id"])
         digest = hashlib.sha256(
@@ -342,7 +358,11 @@ def region_candidates(page, state, now, scope=None):
         edit = pid in old_hashes and old_hashes[pid] != digest
         new = post["id"] > old_id
         hashes[pid] = digest
-        if not (new or edit):
+        # On parser migration only, re-evaluate recent unseen operational posts.
+        # Never replay an already delivered post, or a post older than 12 hours.
+        replay = (recheck and now - post["date"] <= timedelta(hours=12)
+                  and f"official:event:{pid}" not in state)
+        if not (new or edit or replay):
             continue
         if post["date"] > now + timedelta(minutes=10):
             continue
@@ -353,6 +373,8 @@ def region_candidates(page, state, now, scope=None):
         # GOП generally applies to industrial/high-power consumers, not
         # apartment households. Send only when the official notice names
         # this exact house; a region-wide headline is insufficient.
+        if replay and not (new or edit) and event["kind"] != "area":
+            continue
         if event["kind"] == "gop" and coverage.get("level") != "house":
             continue
         event["coverage"] = coverage
@@ -397,6 +419,9 @@ def region_candidates(page, state, now, scope=None):
             active_keys.setdefault(group, set()).add(key)
         else:
             active_keys.setdefault(group, set()).discard(key)
+        existing = state.get(key)
+        if replay and not (new or edit) and isinstance(existing, dict) and existing.get("post_id", 0) >= post["id"]:
+            continue
         by_scope.setdefault(key, []).append((post["id"], event))
 
     pending = list(unresolved)
@@ -447,7 +472,7 @@ def region_candidates(page, state, now, scope=None):
             )
             title = event["post"]["text"].splitlines()[0].casefold()
             fresh_activation = bool(
-                re.search(r"запроваджен|введен|розпочат", title)
+                re.search(r"запроваджен|введен|розпочат|сталася аварія|сталось аварійн|повністю знеструмл", title)
                 and isinstance(shadow, dict)
                 and current["content_hash"] != shadow.get("content_hash")
                 and current["source"] != shadow.get("source")
@@ -477,12 +502,15 @@ def region_candidates(page, state, now, scope=None):
     if first_run and not pending:
         state["official:last_id"] = max_id
         state["official:post_hashes"] = limited_hashes
+        state["official:parser_version"] = parser_version
         LOG.info("Початкова синхронізація офіційного каналу: %d", max_id)
         return []
     # Cursor and hash snapshots commit only after successful sends.
     pending.sort(key=lambda item: item[0])
     pending.append((max(old_id, max_id), "official:post_hashes",
                     limited_hashes, None))
+    if state.get("official:parser_version") != parser_version:
+        pending.append((max(old_id, max_id), "official:parser_version", parser_version, None))
     pending.append((max(old_id, max_id), "official:last_id",
                     max(old_id, max_id), None))
     return pending
@@ -621,7 +649,7 @@ def address_event(entry):
         category = "fault"
     elif re.search(r"\b(?:позапланов|непланов|незапланован)", description):
         category = "unclassified"
-    elif outage_type == "1" or re.search(r"\bпланов", description):
+    elif re.search(r"\bпланов", description):
         category = "repair"
     else:
         category = "unclassified"
@@ -727,6 +755,7 @@ def address_decision(entry, state, now, expected=None):
         if not isinstance(old, dict) or old.get("digest") != digest:
             result.append(("address", key, {
                 "digest": digest,
+                "category": event["category"],
                 "start": event["start"],
                 "end": event["end"],
                 "status": "active",

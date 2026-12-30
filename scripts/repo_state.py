@@ -105,7 +105,7 @@ def write_atomic(path, content):
 def load():
     repository, branch, token, path = settings()
     state, sha = decode_checkpoint(call_api(repository, branch, token))
-    write_atomic(path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+    write_atomic(path, json.dumps(state, ensure_ascii=False, separators=(",", ":")) + "\n")
     write_atomic(path.with_name(path.name + ".revision"), sha)
     print("Checkpoint loaded from isolated state branch")
 
@@ -144,7 +144,7 @@ def _save():
         "branch": branch,
         "sha": sha,
         "content": base64.b64encode(seal_checkpoint(
-            (json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+            (json.dumps(state, ensure_ascii=False, separators=(",", ":")) + "\n")
             .encode("utf-8")
         )).decode("ascii"),
     }

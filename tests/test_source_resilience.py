@@ -94,4 +94,6 @@ def test_total_failure_probes_independent_table(tmp_path, monkeypatch):
     monkeypatch.setattr(provider_transport, "get_schedule", offline)
     failed()
     assert {"directory=failed", "daily=failed", "feed=failed", "assessed=yes"} <= set(output.read_text().splitlines())
-    assert not sent and not pins
+    assert len(sent) == 1 and "недоступні" in sent[0] and not pins
+    failed()
+    assert len(sent) == 1

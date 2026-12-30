@@ -221,6 +221,8 @@ test("independent watchdog works with dispatch disabled and missing PAT", async 
   try {
     await worker.scheduled({}, cfg, {});
     assert.equal(kv.state.status, "suspect");
+    // Simulate the next five-minute slot without waiting.
+    kv.state.sinceMs -= 300000;
     await worker.scheduled({}, cfg, {});
     assert.equal(alerts, 1);
   } finally {
@@ -334,4 +336,19 @@ test("source outage, duplicate run, total loss and recovery", async () => {
   await check();
   assert.equal(messages.length,3);
   assert.match(messages[2].text,/відновлено/);
+});
+
+test("a repeated failed Cron invocation in one slot cannot escalate", async () => {
+  const cfg = env(storage());
+  const sent = [];
+  const noHistory = async (url, options) => {
+    if (url.includes("api.github.com")) return response(200, {workflow_runs: []});
+    sent.push(JSON.parse(options.body).text);
+    return response(200, {ok: true});
+  };
+  assert.equal(await checkExternalHealth(cfg, noHistory, T), "suspect");
+  assert.equal(await checkExternalHealth(cfg, noHistory, T), "suspect");
+  assert.equal(sent.length, 0);
+  assert.equal(await checkExternalHealth(cfg, noHistory, T + 300000), "alert_sent");
+  assert.equal(sent.length, 1);
 });

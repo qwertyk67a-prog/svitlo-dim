@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/audit-dry-run.yml
+      - address_history.py
       - alerts.py
       - bot.py
       - schedule_board.py

@@ -44,7 +44,10 @@ def compact_forecast_day(day, spans, group=None, observed_at=None):
     header = schedule_date(day, spans)
     if group is not None:
         header += " · Черга " + html.escape(queue_label(group))
-    times = [interval_line(a, b) for a, b in upcoming_spans(day, spans, observed_at)]
+    times = [
+        ("• Можливе відключення " + clock(slot[0]) + "–" + clock(slot[1])
+         if len(slot) > 2 and slot[2] == "maybe" else interval_line(*slot[:2]))
+        for slot in upcoming_spans(day, spans, observed_at)]
     empty = "До кінця доби відключень не передбачено" if spans and not times else "Відключень не передбачено"
     return "\n".join([header, *(times or [empty])])
 
@@ -100,7 +103,7 @@ def extra_address_line(day, window, block):
     a = begin.hour * 60 + begin.minute
     b = 1440 if finish.date() != day else finish.hour * 60 + finish.minute
     line = interval_line(a, b)
-    if any(row.replace("Можливе відключення ", "") == line for row in block.splitlines()):
+    if line in block.splitlines():
         return ""
     return line + " (окреме повідомлення)"
 
@@ -113,7 +116,7 @@ def insert_address_line(block, extra):
         "Відключень за графіком немає", "Відключення за графіком скасовано",
     )]
     start = extra.removeprefix("• ")[:5]
-    pattern = r"^(?:• )?(?:Можливе відключення )?(\d{2}:\d{2}–\d{2}:\d{2})(?: \(окреме повідомлення\))?$"
+    pattern = r"^(?:• )?(?:Можливе відключення )?(\d{2}:\d{2}–\d{2}:\d{2})(?: \(окреме повідомлення(?:; [^)]*)?\))?$"
     for index, row in enumerate(rows):
         match = re.match(pattern, row)
         if match and match[1][:5] > start:
@@ -206,7 +209,7 @@ def daily_evidence(rows, labels):
     return "partial", intervals(recognized, labels)[0]
 
 
-def current_day_view(day, rows, labels, window, now, conditional, old):
+def current_day_view(day, rows, labels, window, now, conditional, old, history=()):
     status, spans = daily_evidence(rows, labels)
     spans = [[a, b, "maybe" if conditional else mode] for a, b, mode in spans]
     confirmed = old.get("confirmed")
@@ -226,6 +229,19 @@ def current_day_view(day, rows, labels, window, now, conditional, old):
     if extra:
         block = insert_address_line(block, extra)
         visible.append([*time_range(extra.split()[1]), "off"])
+    from address_history import day_entries
+    history_note = False
+    for a, b, line in day_entries(history, day, now):
+        base = line.split(" (окреме повідомлення", 1)[0]
+        if base in block.splitlines() or any(r.startswith(base + " (окреме повідомлення") for r in block.splitlines()):
+            continue
+        block = insert_address_line(block, line)
+        visible.append([*time_range(base.split()[1]), "off"])
+        history_note |= "; " in line
+    if status == "partial" and visible:
+        block += "\n⚠️ Неповні дані графіка."
+    if history_note:
+        block += "\nСума за опублікованими інтервалами, не фактична тривалість."
     # Keep evidence metadata private. Only actual intervals belong on the board.
     if not visible:
         block = ""
@@ -255,7 +271,7 @@ def address_already_announced(value, old, state, groups, now, conditional):
     start, end = window
     old_start, old_end = address_window(old)
     if start and end and window == (old_start, old_end):
-        return True
+        return not old or value.get("category") == old.get("category")
     if (start and old_start and not end and not old_end
             and value.get("end") == old.get("end") and max(start, now) == max(old_start, now)):
         return True
@@ -684,7 +700,7 @@ def parse_verified(slots, labels):
     return spans
 
 
-def verified_week(source, group):
+def verified_week(source, group, *, keep_mode=False):
     """Return all seven days, including verified empty days, or no forecast."""
     preset = source.preset
     plan = preset.groups.get(group) if preset and preset.is_active else None
@@ -696,7 +712,7 @@ def verified_week(source, group):
         spans = parse_verified(item.slots, preset.time_zone) if item else None
         if spans is None:
             return None
-        week.append(tuple((a, b) for a, b, _ in spans))
+        week.append(tuple(tuple(span) if keep_mode else tuple(span[:2]) for span in spans))
     return week
 
 
@@ -858,9 +874,14 @@ def state_write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
     public = _map_state_values(data, _queue_tokens())
-    temp.write_text(json.dumps(
-        public, ensure_ascii=False, sort_keys=True, indent=2,
-    ), encoding="utf-8")
+    raw = json.dumps(public, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    from scripts.state_crypto import MAX_CLEAR_BYTES
+    size = len(raw.encode("utf-8")) + 1
+    if size > MAX_CLEAR_BYTES:
+        raise RuntimeError("Checkpoint exceeds safe storage size; administrator action required")
+    if size >= MAX_CLEAR_BYTES * .8:
+        LOG.warning("Checkpoint size: %d bytes (at least 80%% of safe limit)", size)
+    temp.write_text(raw, encoding="utf-8")
     temp.replace(path)
 
 
@@ -944,12 +965,16 @@ def telegram_send(token, chat, text, deadline=None, *, sound_allowed=None, remin
             body = response.json()
         except ValueError:
             raise RuntimeError(f"Некоректна відповідь Telegram HTTP {response.status_code}") from None
-        if response.status_code == 200 and body.get("ok") is True:
+        if response.status_code == 200 and isinstance(body, dict) and body.get("ok") is True:
             result = body.get("result", {})
+            if not isinstance(result, dict) or type(result.get("message_id")) is not int or result["message_id"] <= 0:
+                raise RuntimeError("Telegram: результат доставки невідомий (немає message_id)")
             if reminder_start is not None and isinstance(result.get("date"), int):
                 LOG.info("Telegram reminder accepted: %d seconds before outage",
                          int(reminder_start.timestamp()) - result["date"])
             return result.get("message_id")
+        if not isinstance(body, dict):
+            raise RuntimeError("Некоректна відповідь Telegram")
         migrated = (body.get("parameters") or {}).get("migrate_to_chat_id")
         if response.status_code == 400 and isinstance(migrated, int) and migrated < 0 and str(migrated) != str(chat):
             chat = migrated
@@ -1272,6 +1297,10 @@ async def _once():
     cache = state.get("board:cache", {})
     minute = now.hour * 60 + now.minute
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    from address_history import observe
+    # Observation history is independent of schedule availability and notification delivery.
+    history = observe(state, house, now)
+    persist()
     address_record = state.get("address:last_outage")
     window = address_window(address_record)
     address_start_changed = False
@@ -1306,8 +1335,11 @@ async def _once():
                     window = address_window(value)
                 if combine_address and shared_daily and key == "address:last_outage":
                     window = address_window(value)
-                    if all(window) or value.get("status") == "expired":
-                        message = None
+                    if all(window) and value.get("status") == "active":
+                        old_event = state.get("address:last_outage") or {}
+                        if not (old_event.get("category") and value.get("category") != old_event.get("category")
+                                and address_window(old_event) == window):
+                            message = None
                 enqueue(4 if COMPACT_DAILY_SCHEDULE else 1, key, value, message, "address")
         except Exception as exc:
             LOG.warning("Адресні події недоступні: %s", type(exc).__name__)
@@ -1326,14 +1358,27 @@ async def _once():
         if key.startswith(("official:status:emergency:",
                            "official:status:gav:",
                            "official:incident:emergency:",
-                           "official:incident:gav:"))
+                           "official:incident:gav:", "official:status:area:", "official:incident:area:"))
     }
     for item in pending:
         _priority, _seq, key, value, _message, origin, _deadline, _cursor = item
         if origin == "official" and key.startswith(
                 ("official:status:emergency:", "official:status:gav:",
-                 "official:incident:emergency:", "official:incident:gav:")):
+                 "official:incident:emergency:", "official:incident:gav:", "official:status:area:", "official:incident:area:")):
             emergency_states[key] = value.get("status")
+    uncertain_gpv = any(x == "active" for x in emergency_states.values())
+    # Area reports without an explicit regime cancellation do not prove an
+    # outage indefinitely. After 12 hours retain the record but do not block
+    # new verified schedule reminders on that evidence alone.
+    area_keys = [k for k in emergency_states if ":area:" in k]
+    for key in area_keys:
+        value = next((item[3] for item in reversed(pending) if item[2] == key), state.get(key))
+        try:
+            published = datetime.fromisoformat(value["published"])
+            if now - published > timedelta(hours=12):
+                emergency_states[key] = "stale"
+        except (KeyError, TypeError, ValueError):
+            emergency_states[key] = "stale"
     uncertain_gpv = any(x == "active" for x in emergency_states.values())
 
     if source and (address_ok or cached_assignment):
@@ -1351,7 +1396,10 @@ async def _once():
                 if day not in (today, today + timedelta(days=1)):
                     continue
                 for group in groups:
-                    if group in daily_groups and parse_verified(
+                    if group not in daily_groups:
+                        source_problems.append("missing_daily_group")
+                        LOG.warning("В опублікованій таблиці немає підтвердженої черги")
+                    elif parse_verified(
                         daily_groups[group], source.preset.time_zone
                     ) is None:
                         source_problems.append("invalid_daily_fact")
@@ -1507,7 +1555,7 @@ async def _once():
             if uncertain_gpv or cached_assignment:
                 continue
             for key, message, deadline in due_reminders(
-                    source, group, datetime.now(KYIV), leads, state, parse_verified):
+                    source, group, datetime.now(KYIV), leads, state, parse_verified, catch_up=timed):
                 day_key, _, suffix = key.removeprefix("reminder:").partition(":")
                 start_minute = int(suffix.rsplit(":", 2)[1])
                 planned = datetime.fromisoformat(day_key).replace(tzinfo=KYIV) + timedelta(minutes=start_minute)
@@ -1515,7 +1563,7 @@ async def _once():
                     continue
                 if timed:
                     target = int((planned - GROUP_REMINDER_LEAD).timestamp())
-                    if source_problems or (confirm_at and target != confirm_at):
+                    if (confirm_at and target != confirm_at):
                         continue
                     if not confirm_at and time.time() < target:
                         next_target = target if next_target is None else min(next_target, target)
@@ -1583,9 +1631,22 @@ async def _once():
                 old = dict(status="full", visible=prior, tracked=bool(prior))
                 former = address_window(state.get("address:last_outage"))
                 old_extra = extra_address_line(day, former, compact_daily_message(day, prior))
-                if old_extra and former[1] > now:
+                if (old_extra and former[1] > now and isinstance(state.get("address:last_outage"), dict)
+                        and state["address:last_outage"].get("sent_separately")):
                     old["visible"] = sorted([*prior, [*time_range(old_extra.split()[1]), "off"]])
-            record, block, message = current_day_view(day, rows, labels, window, now, uncertain_gpv, old)
+            if day in tables and group not in tables[day]:
+                # An absent expected row is not an unpublished date or cancellation.
+                block = compact_daily_message(day, old.get("spans", old.get("visible", [])),
+                                              conditional=uncertain_gpv) if old.get("tracked") or old.get("spans") else schedule_date(day)
+                confirmed = old.get("confirmed")
+                block = ("⚠️ Дані підтвердженої черги недоступні." +
+                         (" Перевірено " + confirmed if confirmed else "") + "\n" + block)
+                extra = extra_address_line(day, window, block) if all(window) and window[1] > now else ""
+                if extra:
+                    block = insert_address_line(block, extra)
+                day_blocks[day] = block
+                continue
+            record, block, message = current_day_view(day, rows, labels, window, now, uncertain_gpv, old, history)
             if (message and combine_address and address_record and address_record.get("sent_separately")
                     and address_window(address_record) == window and all(window)
                     and record["spans"] == old.get("spans", []) and record["address_line"]):
@@ -1606,6 +1667,19 @@ async def _once():
                 enqueue(2, key, record, message, "day_view")
         shared_text = "\n\n".join(filter(None, day_blocks.values()))
 
+    if private_address and os.getenv("CHECK_SOURCE_HEALTH") == "true":
+        unavailable = not address_ok and source is None
+        previous_health = state.get("source:resident_health")
+        # Send one notice on entering degraded state. Official territorial announcements
+        # still have their own delivery history. No claim of physical power.
+        if unavailable and previous_health != "unavailable":
+            enqueue(1, "source:resident_health", "unavailable",
+                    "⚠️ Офіційні адресні дані та графік тимчасово недоступні. "
+                    "Бот продовжує перевірку. Наявність електроенергії не підтверджено.",
+                    "source_health")
+        elif not unavailable and previous_health == "unavailable" and address_ok and source is not None:
+            enqueue(1, "source:resident_health", "available", None, "source_health")
+
     # Preserve order among official announcements (e.g. start then cancel).
     # A failed send must not advance the official feed checkpoint.
     pending.sort(key=lambda item: (item[0], item[5] == "address", item[1]))
@@ -1619,7 +1693,7 @@ async def _once():
             state[key] = value
             persist()
             continue
-        if COMPACT_DAILY_SCHEDULE and origin == "address" and key == "address:last_outage" and message:
+        if COMPACT_DAILY_SCHEDULE and origin == "address" and key == "address:last_outage" and message and value.get("status") == "active":
             start, _end = address_window(value)
             date_key = max(start, now).date().isoformat() if start else ""
             same_run = bool(house_groups) and all(
@@ -1630,7 +1704,7 @@ async def _once():
             old = None if same_run or newer_schedule else state.get(key)
             same_day_sent = same_run and start and _end and start.date() == (_end - timedelta(microseconds=1)).date()
             if not combine_address:
-                message = "За адресою\n" + compact_address_message(value, now)
+                message = "За адресою\n" + compact_address_message(value, now) + "\n" + message
             elif same_day_sent or address_already_announced(value, old, state, house_groups, now, uncertain_gpv):
                 message = None
             else:
@@ -1644,8 +1718,8 @@ async def _once():
         if deadline is not None and datetime.now(KYIV) >= deadline:
             LOG.info("Пропущено прострочене нагадування: %s", _anonymize_state(key))
             continue
-        # Limit to one outgoing Telegram message per second for this one chat.
-        delay = 1.05 - (time.monotonic() - last_send) if last_send else 0
+        # Limit to under 20 outgoing Telegram messages per minute in this chat.
+        delay = 3.1 - (time.monotonic() - last_send) if last_send else 0
         if delay > 0:
             time.sleep(delay)
         if deadline is not None and datetime.now(KYIV) >= deadline:
@@ -1735,20 +1809,25 @@ async def _once():
         has_pin = bool(state.get("board:pin", {}).get("id"))
         if preserve_board:
             # Rebuild only dated blocks for this binding. Never imply restoration.
-            history = []
-            if shared_daily:
-                for day in (today, today + timedelta(days=1)):
-                    prior = state.get(f"{day.isoformat()}:{house_groups[0]}:view", {})
+            saved_blocks = []
+            last_groups = house_groups or state.get("house:verified_groups") or ()
+            for day in (today, today + timedelta(days=1)):
+                for group in last_groups:
+                    prior = state.get(f"{day.isoformat()}:{group}:view", {})
                     if prior.get("spans") and prior.get("status") == "full" and prior.get("confirmed"):
-                        history.append("Перевірено " + prior["confirmed"] + "\n" +
+                        saved_blocks.append("Перевірено " + prior["confirmed"] + "\n" +
                                        compact_daily_message(day, prior["spans"]))
-            direct = state.get("address:last_outage")
-            direct_window = address_window(direct)
-            if house is not None and all(direct_window) and direct_window[1] > now:
-                history.append("За адресою\n" + compact_address_message(direct, now))
+            from address_history import day_entries
+            for day in (today, today + timedelta(days=1)):
+                entries = day_entries(history, day, now)
+                if entries:
+                    block = schedule_date(day)
+                    for _, _, line in entries:
+                        block = insert_address_line(block, line)
+                    saved_blocks.append("За адресою (останні опубліковані дані)\n" + block)
             reason = ("⚠️ Добовий графік недоступний." if house_groups else
                       "⚠️ Чергу будинку не підтверджено. Графік недоступний.")
-            board = "\n\n".join([reason, *history])
+            board = "\n\n".join([reason, *saved_blocks])
         if warning and not board and has_pin:
             board = "Підтверджених інтервалів для будинку немає. Зміни потребують перевірки."
         if warning and board:
@@ -1767,8 +1846,9 @@ async def _once():
                     if "address_lookup" in source_problems:
                         fallback += "\nЧерга будинку за останньою успішною перевіркою."
                     board += "\n\n" + fallback
-                    if not shared_daily:
-                        pin_text = board
+                    # Reserve remains explicitly labelled, never participates in
+                    # official notifications, cancellation or reminders.
+                    pin_text = board
             except Exception as exc:
                 LOG.warning("Резервний графік недоступний: %s", type(exc).__name__)
         persist()
@@ -1809,7 +1889,7 @@ async def _once():
             "directory": house is None,
             "assignment": not address_ok and house is not None,
             "daily": any(p in source_problems for p in
-                         ("provider_schedule", "invalid_daily_fact", "invalid_daily_timestamp")),
+                         ("provider_schedule", "invalid_daily_fact", "invalid_daily_timestamp", "missing_daily_group")),
             "feed": "official_feed" in source_problems,
         }
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
@@ -1820,6 +1900,9 @@ async def _once():
     if "address_lookup" in source_problems and os.getenv("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
             print("address_lookup=failed", file=report)
+    if next_target is not None and os.getenv("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
+            print(f"reminder_at={next_target}", file=report)
     if problems:
         raise RuntimeError(f"Помилки Telegram: {len(problems)}; успішні події збережено")
     if source_problems:
@@ -1829,15 +1912,12 @@ async def _once():
             "Неповна перевірка офіційних джерел: " + ", ".join(source_problems)
         )
 
-    if next_target is not None:
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as report:
-            print(f"reminder_at={next_target}", file=report)
 
 
 def wait_for_reminder(target, job_start):
     # The job has eight minutes. Reserve 90 seconds for source reads, delivery and state.
     now = time.time()
-    if max(target, now) > job_start + 480 - 90 or now >= target + (GROUP_REMINDER_LEAD - timedelta(minutes=14)).total_seconds():
+    if max(target, now) > job_start + 480 - 150 or now >= target + GROUP_REMINDER_LEAD.total_seconds():
         LOG.info("Deferred reminder skipped: outside run budget or delivery window")
         return False
     # Reload history and recheck the operator shortly before the send boundary.

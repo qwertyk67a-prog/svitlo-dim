@@ -149,6 +149,10 @@ export async function checkExternalHealth(env, fetchFn = fetch, nowMs = Date.now
     );
     return "suspect";
   }
+  if (old.status === "suspect" &&
+      Math.floor(nowMs / 300000) <= Math.floor(old.sinceMs / 300000)) {
+    return "suspect"; // A repeated invocation in the same Cron slot is not a second failure.
+  }
   if (old.status === "alerted" &&
       nowMs - old.lastAlertMs < REMINDER_MS) {
     return "alerted";
@@ -175,9 +179,14 @@ export async function checkExternalHealth(env, fetchFn = fetch, nowMs = Date.now
         Number.isSafeInteger(failed.id) && failed.id > 0 && age >= 0 && age <= HEALTH_WINDOW_MS) {
       detail = "Запуски тривають. Остання завершена перевірка має помилку.";
       const report = await readGitHub(base + "/runs/" + failed.id + "/jobs", env.GH_WORKFLOW_TOKEN, fetchFn);
-      if (report?.jobs?.some(job => job.steps?.some(step =>
-          step.name === "Address lookup failed" && step.conclusion === "success"))) {
+      const steps = report?.jobs?.flatMap(job => job.steps || []) || [];
+      if (steps.some(step => step.name === "Home directory unavailable" && step.conclusion === "success")) {
+        detail += " Адресне джерело оператора недоступне.";
+      } else if (steps.some(step => step.name === "Address lookup failed" && step.conclusion === "success")) {
         detail += " Оператор не підтвердив чергу будинку.";
+      }
+      if (steps.some(step => step.name === "Daily table unavailable" && step.conclusion === "success")) {
+        detail += " Добовий графік недоступний.";
       }
     }
   } catch {

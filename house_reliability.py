@@ -38,7 +38,7 @@ def reminder_text(outage_start: datetime, now: datetime) -> str:
 
 
 def due_reminders(source, group: str, now: datetime, choices: tuple[int, ...],
-                  state: dict, parse_verified) -> list[tuple[str, str, datetime]]:
+                  state: dict, parse_verified, *, catch_up=False) -> list[tuple[str, str, datetime]]:
     """Best-effort notices up to six minutes after their nominal due time.
 
     No weekly forecasts, unknown slots or possible ('maybe') outages.
@@ -69,8 +69,7 @@ def due_reminders(source, group: str, now: datetime, choices: tuple[int, ...],
             outage_start += timedelta(minutes=start_minutes)
             for lead in choices:
                 due = outage_start - timedelta(minutes=lead)
-                deadline = min(due + timedelta(seconds=GRACE_SECONDS),
-                               outage_start)
+                deadline = outage_start if catch_up else min(due + timedelta(seconds=GRACE_SECONDS), outage_start)
                 if not due <= now < deadline:
                     continue
                 key = (f"reminder:{day.isoformat()}:{group}:"

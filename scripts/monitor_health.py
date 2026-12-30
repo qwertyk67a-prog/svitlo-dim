@@ -54,7 +54,9 @@ def check_controller(runs, now):
     for run in runs:
         if (isinstance(run, dict) and run.get("head_branch") == "main"
                 and run.get("event") == "workflow_dispatch"
-                and run.get("display_title") == "Schedule with controller heartbeat"):
+                and run.get("display_title") == "Schedule with controller heartbeat"
+                and run.get("status") == "completed" and run.get("conclusion") == "success"
+                and str((run.get("actor") or {}).get("login", "")).endswith("[bot]")):
             age = (now - parse_time(run.get("created_at"))).total_seconds()
             if -60 <= age <= 30 * 60:
                 return
