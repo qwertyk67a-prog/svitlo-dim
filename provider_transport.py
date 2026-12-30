@@ -184,6 +184,12 @@ def parse_homes(raw, config=None):
             end_date=str(primary.get("end_date") or ""),
             outage_type=str(primary.get("type") or ""),
             house_number=str(number),
+            events=[SimpleNamespace(
+                group_ids=groups, sub_type=str(row.get("sub_type") or ""),
+                start_date=str(row.get("start_date") or ""),
+                end_date=str(row.get("end_date") or ""),
+                outage_type=str(row.get("type") or ""),
+            ) for row in records],
         )
     return SimpleNamespace(houses=homes)
 
@@ -191,22 +197,23 @@ def parse_homes(raw, config=None):
 async def browser_cookies(site_url):
     """Optional anti-bot fallback, using the already installed browser tools."""
     from playwright.async_api import async_playwright
-    from playwright_stealth import Stealth
-
-    async with Stealth().use_async(async_playwright()) as playwright:
+    async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=True)
         try:
-            context = await browser.new_context(user_agent=AGENT)
+            context = await browser.new_context()
             page = await context.new_page()
-            await page.goto(site_url, wait_until="domcontentloaded", timeout=60000)
+            response = await page.goto(site_url, wait_until="domcontentloaded", timeout=30000)
+            if response and response.status in (403, 429):
+                raise ProviderRateLimit("Official page denied or rate limited access")
             try:
                 await page.wait_for_selector(
                     'meta[name="csrf-token"]',
-                    state="attached", timeout=30000,
+                    state="attached", timeout=10000,
                 )
             except Exception:
                 pass
-            csrf = await page.get_attribute('meta[name="csrf-token"]', "content")
+            meta = page.locator('meta[name="csrf-token"]')
+            csrf = await meta.first.get_attribute("content", timeout=1000) if await meta.count() else None
             cookies = {c["name"]: c["value"] for c in await context.cookies()}
             return cookies, csrf
         finally:
@@ -365,10 +372,23 @@ async def ajax_post(config, form):
     except ProviderRateLimit:
         raise
     except Exception as exc:
-        LOG.warning("Direct provider request failed (%s), using browser",
-                    type(exc).__name__)
-    with provider_timing("browser"):
-        cookies, csrf = await browser_cookies(config["site_url"])
+        category = str(exc)
+        if not (re.fullmatch(r"Provider API HTTP [1-5][0-9]{2}", category) or
+                category in ("Official source did not provide a CSRF token", "Official source rejected CSRF refresh",
+                             "Provider API returned invalid JSON", "Provider API returned invalid data")):
+            category = type(exc).__name__
+        LOG.warning("Direct provider request failed (%s), using browser", category)
+    try:
+        with provider_timing("browser"):
+            cookies, csrf = await browser_cookies(config["site_url"])
+    except ProviderRateLimit:
+        raise
+    except Exception as exc:
+        LOG.warning("Official browser navigation failed: %s", type(exc).__name__)
+        raise RuntimeError("Official browser navigation unavailable") from None
+    if not csrf and not _csrf_token_from_cookies(cookies):
+        LOG.warning("Official page opened without a usable CSRF token")
+        raise RuntimeError("Official page did not provide a CSRF token")
     try:
         result = await _request(config, form, cookies=cookies, csrf=csrf)
     except ProviderRateLimit:

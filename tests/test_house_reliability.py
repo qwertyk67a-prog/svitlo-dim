@@ -1083,7 +1083,7 @@ def test_combined_sends_both_full_days_once(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("revision,offset,expected", [
     ("same", -8, 15), ("same", 0, 15), ("same", 30, 15), ("same", 31, 14),
-    ("same", 89, 14), ("same", 90, None), ("cancel", -8, None), ("move", -8, None),
+    ("same", 89, 14), ("same", 90, 14), ("same", 300, 10), ("same", 929, 1), ("same", 930, None), ("cancel", -8, None), ("move", -8, None),
     ("incomplete", -8, None), ("emergency", -8, None),
 ])
 def test_prepared_reminder_rechecks_live_state(tmp_path, monkeypatch, revision, offset, expected):
@@ -1153,8 +1153,9 @@ def test_wait_respects_job_budget_and_expiry(monkeypatch):
     assert bot.wait_for_reminder(1200, 950)
     assert waits == [188]
     assert not bot.wait_for_reminder(1200, 800)
-    assert not bot.wait_for_reminder(910, 950)
-    assert waits == [188]
+    assert bot.wait_for_reminder(910, 950)
+    assert not bot.wait_for_reminder(70, 950)
+    assert waits == [188, 0]
 
 
 def test_reminder_retry_recalculates_remaining_minutes(monkeypatch, caplog):

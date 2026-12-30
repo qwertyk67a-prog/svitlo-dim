@@ -73,7 +73,7 @@ def is_member(call, chat, user):
         result = call("getChatMember", chat_id=chat, user_id=int(user))
     except APIError as exc:
         if exc.code in (400, 403):
-            return False
+            return None
         raise
     return result["status"] in ("creator", "administrator", "member") or (
         result["status"] == "restricted" and result.get("is_member") is True)
@@ -136,7 +136,10 @@ async def notify_subscriptions(homes, state, call, send, persist, primary, prima
     for user, choices in list(records.items()):
         for key in list(choices):
             home = homes.get(key)
-            if not home or not is_member(call, home[1], user):
+            membership = is_member(call, home[1], user) if home else False
+            if membership is None:
+                continue  # unknown authority: do not deliver or delete
+            if not membership:
                 del choices[key]
                 persist()
                 continue

@@ -1,5 +1,6 @@
 """Keep one editable schedule separate from delivered alerts."""
 import hashlib
+import html
 import logging
 import re
 from datetime import datetime, timedelta
@@ -67,7 +68,13 @@ def api(token, method, **params):
                 LOG.warning("Telegram %s: %s", method, reason)
                 break
         raise APIError(method, response.status_code, description, (error.get("parameters") or {}).get("migrate_to_chat_id"))
-    return body["result"]
+    result = body.get("result")
+    if method == "sendMessage" and (not isinstance(result, dict)
+            or type(result.get("message_id")) is not int or result["message_id"] <= 0):
+        raise RuntimeError("Telegram delivery result unknown (missing message_id)")
+    if result is None:
+        raise RuntimeError(f"{method}: missing Telegram result")
+    return result
 
 
 def build_board(cache, source, groups, now, conditional, address, reliable, parse, format_day,
@@ -145,7 +152,7 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
             forecast.clear()
             forecast["week"] = monday.isoformat()
         for group in cache.get("groups", []):
-            week = verified_week(source, group) if source and reliable and group in groups else None
+            week = verified_week(source, group, keep_mode=True) if source and reliable and group in groups else None
             if week is not None:
                 forecast.setdefault("groups", {})[group] = week
             saved_week = forecast.get("groups", {}).get(group)
@@ -159,7 +166,7 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
                 spans = saved_week[day.weekday()]
                 if not upcoming_spans(day, spans, now):
                     continue
-                block = compact_forecast_day(day, spans, label, now)
+                block = compact_forecast_day(day, spans, label, now) + "\n(тижневий прогноз)"
                 if week is None:
                     block += "\n(останні збережені дані)"
                 sections.append((day, block))
@@ -167,7 +174,23 @@ def build_board(cache, source, groups, now, conditional, address, reliable, pars
     return "\n\n".join(sections)
 
 
+def bounded_board(text, max_units=3900):
+    """Keep current day first and avoid cutting an HTML entity or tag."""
+    def size(s):
+        return len(s.encode("utf-16-le")) // 2
+    if size(text) <= max_units:
+        return text
+    tail = "\n\n⚠️ Графік скорочено. Повні дані — на сайті оператора."
+    result = []
+    for line in text.splitlines():
+        if size("\n".join([*result, line]) + tail) > max_units:
+            break
+        result.append(line)
+    return "\n".join(result) + tail
+
+
 def update_pin(state, text, chat, call, send, persist):
+    text = bounded_board(text)
     pin = state.setdefault("board:pin", {})
     digest = hashlib.sha256(text.encode()).hexdigest()
     top = call("getChat", chat_id=chat).get("pinned_message") or {}
@@ -178,7 +201,10 @@ def update_pin(state, text, chat, call, send, persist):
             pin["previous"] = top["message_id"]
     if pin.get("id") and top.get("message_id") != pin["id"]:
         pin["pinned"] = False
-    if pin.get("id") and pin.get("digest") != digest:
+    actual = top.get("text")
+    expected = html.unescape(re.sub(r"<[^>]+>", "", text))
+    wrong_text = top.get("message_id") == pin.get("id") and isinstance(actual, str) and actual != expected
+    if pin.get("id") and (pin.get("digest") != digest or wrong_text):
         try:
             call("editMessageText", chat_id=chat, message_id=pin["id"], text=text, parse_mode="HTML")
         except APIError as exc:

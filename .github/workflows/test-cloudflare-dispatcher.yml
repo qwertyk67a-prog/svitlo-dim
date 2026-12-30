@@ -27,3 +27,6 @@ jobs:
           WORKER_INSTALLATION_JSON: >-
             {"worker":"synthetic-worker","namespace":"00000000000000000000000000000001","repository":"${{ github.repository }}"}
         run: node deploy/cloudflare-dispatcher/deploy.mjs --dry-run
+      - name: Reject high or critical locked npm vulnerabilities
+        working-directory: deploy/cloudflare-dispatcher
+        run: npm audit --package-lock-only --audit-level=high

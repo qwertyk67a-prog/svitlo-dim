@@ -26,6 +26,7 @@ on:
       - .github/workflows/verify-address.yml
       - .github/workflows/verify-source-tables.yml
       - house_reliability.py
+      - address_history.py
       - alerts.py
       - event_scope.py
       - requirements.txt

@@ -347,9 +347,9 @@ def test_short_queue_codes_do_not_replace_dates_or_reminder_numbers(
     raw=path.read_text(encoding="utf-8")
     assert "2026-11-21" in raw
     assert ":360:5" in raw
-    assert '"digest": "123456"' in raw
-    assert '"official:last_id": 111' in raw
-    assert '"house:groups": [\n    "Q' in raw
+    assert any(isinstance(v, dict) and v.get("digest") == "123456" for v in json.loads(raw).values())
+    assert json.loads(raw)["official:last_id"] == 111
+    assert all(q.startswith("Q") for q in json.loads(raw)["house:groups"])
     assert '"2026-11-21:1"' not in raw
     assert state_read(path)==state
 
